@@ -1,8 +1,33 @@
 # Hikvision Sync Manager
 
+<p>
+  <a href="https://github.com/ERPNEXT-PAKISTAN/Hikvision-Sync/actions/workflows/windows-build.yml">
+    <img alt="Download Windows build" src="https://img.shields.io/badge/Download-Windows%20Build-2563EB?style=for-the-badge&logo=github&logoColor=white">
+  </a>
+</p>
+
 C# / Windows Forms application that reads Hikvision ISAPI attendance events and creates ERPNext
 `Employee Checkin` records. Employee identity is resolved automatically using ERPNext
 `Employee.attendance_device_id`.
+
+## Download
+
+[![Download Windows build](https://img.shields.io/badge/Download-Windows%20Build-2563EB?style=for-the-badge&logo=github&logoColor=white)](https://github.com/ERPNEXT-PAKISTAN/Hikvision-Sync/actions/workflows/windows-build.yml)
+
+**Where to download:**
+
+1. Open the **Download Windows Build** button above.
+2. Open the latest workflow run marked **Success**.
+3. Under **Artifacts**, download `HikvisionSyncManager-win-x64`.
+
+A GitHub account is required to download and run Actions artifacts, even though the source repository
+is public. Downloading this project’s source code does not require an account.
+
+The artifact ZIP contains:
+
+- `HikvisionSyncManager-Setup.exe`
+- `HikvisionSyncManager-Portable-win-x64.zip`
+- SHA-256 checksum files
 
 ## Workspace layout
 
