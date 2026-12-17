@@ -7,7 +7,7 @@ on:
       - "v*"
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   windows-build:
@@ -77,3 +77,18 @@ jobs:
             outputs/HikvisionSyncManager-Portable-win-x64.zip
             outputs/SHA256SUMS.txt
             outputs/SHA256SUMS.csv
+
+      - name: Publish GitHub release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ github.ref_name }}" `
+            ".\outputs\HikvisionSyncManager-Setup.exe" `
+            ".\outputs\HikvisionSyncManager-Portable-win-x64.zip" `
+            ".\outputs\SHA256SUMS.txt" `
+            ".\outputs\SHA256SUMS.csv" `
+            --repo "${{ github.repository }}" `
+            --title "Hikvision Sync Manager ${{ github.ref_name }}" `
+            --generate-notes

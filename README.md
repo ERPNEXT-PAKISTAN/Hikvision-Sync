@@ -1,8 +1,11 @@
 # Hikvision Sync Manager
 
 <p>
+  <a href="https://github.com/ERPNEXT-PAKISTAN/Hikvision-Sync/releases/latest">
+    <img alt="Download installer without login" src="https://img.shields.io/badge/Download-Installer%20No%20Login-16A34A?style=for-the-badge&logo=windows&logoColor=white">
+  </a>
   <a href="https://github.com/ERPNEXT-PAKISTAN/Hikvision-Sync/actions/workflows/windows-build.yml">
-    <img alt="Download Windows build" src="https://img.shields.io/badge/Download-Windows%20Build-2563EB?style=for-the-badge&logo=github&logoColor=white">
+    <img alt="View Windows build" src="https://img.shields.io/badge/View-Windows%20Build-2563EB?style=for-the-badge&logo=github&logoColor=white">
   </a>
 </p>
 
@@ -12,22 +15,21 @@ C# / Windows Forms application that reads Hikvision ISAPI attendance events and 
 
 ## Download
 
+[![Download installer without login](https://img.shields.io/badge/Download-Installer%20No%20Login-16A34A?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/ERPNEXT-PAKISTAN/Hikvision-Sync/releases/latest)
+
 [![Download Windows build](https://img.shields.io/badge/Download-Windows%20Build-2563EB?style=for-the-badge&logo=github&logoColor=white)](https://github.com/ERPNEXT-PAKISTAN/Hikvision-Sync/actions/workflows/windows-build.yml)
 
-**Where to download:**
+**No sign-in is required for Release downloads.** Open the green **Download Installer No Login**
+button and select `HikvisionSyncManager-Setup.exe`.
 
-1. Open the **Download Windows Build** button above.
-2. Open the latest workflow run marked **Success**.
-3. Under **Artifacts**, download `HikvisionSyncManager-win-x64`.
-
-A GitHub account is required to download and run Actions artifacts, even though the source repository
-is public. Downloading this project’s source code does not require an account.
-
-The artifact ZIP contains:
+The latest GitHub Release contains:
 
 - `HikvisionSyncManager-Setup.exe`
 - `HikvisionSyncManager-Portable-win-x64.zip`
 - SHA-256 checksum files
+
+GitHub Actions artifacts require a GitHub sign-in. Tagged builds also publish the same files to
+the public Releases page, where no account or password is required.
 
 ## Workspace layout
 
