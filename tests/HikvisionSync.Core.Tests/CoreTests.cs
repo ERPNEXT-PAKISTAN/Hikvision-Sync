@@ -48,8 +48,11 @@ public sealed class CoreTests
         }
         finally
         {
+            SqliteConnection.ClearAllPools();
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
             if (File.Exists(path))
-                File.Delete(path);
+                try { File.Delete(path); } catch (IOException) { }
         }
     }
 
@@ -65,7 +68,11 @@ public sealed class CoreTests
         await queue.MarkFailedAsync(id, "timeout", CancellationToken.None);
         Assert.Equal(1, await queue.CountPendingAsync(CancellationToken.None));
         Assert.Single(await queue.GetPendingAsync(10, CancellationToken.None));
-        File.Delete(path);
+        SqliteConnection.ClearAllPools();
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        if (File.Exists(path))
+            try { File.Delete(path); } catch (IOException) { }
     }
 
     [Fact]
