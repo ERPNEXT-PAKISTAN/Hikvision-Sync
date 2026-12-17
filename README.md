@@ -197,6 +197,113 @@ Limitations:
 - credentials are protected using Windows DPAPI and are tied to the current Windows user;
 - portable settings and SQLite history remain in the Windows LocalAppData directory.
 
+## Copy-paste PowerShell installation on Windows 10 or 11
+
+Windows 10 or Windows 11 must be 64-bit (`x64`). GitHub login is required because the installer is
+distributed as a GitHub Actions artifact.
+
+### 1. Install GitHub CLI
+
+Open **PowerShell** and run:
+
+```powershell
+winget install --id GitHub.cli -e --source winget
+```
+
+Close and reopen PowerShell, then verify:
+
+```powershell
+gh --version
+```
+
+### 2. Sign in to GitHub
+
+```powershell
+gh auth login --hostname github.com --git-protocol https --web
+```
+
+A browser window will open. Sign in and enter the code shown by the terminal when prompted.
+Then verify authentication:
+
+```powershell
+gh auth status
+```
+
+### 3. Download the latest successful build
+
+```powershell
+$Destination = "$env:USERPROFILE\Downloads\HikvisionSyncManager"
+New-Item -ItemType Directory -Force -Path $Destination | Out-Null
+
+Set-Location $Destination
+
+$RunId = gh run list `
+  --repo ERPNEXT-PAKISTAN/Hikvision-Sync `
+  --workflow windows-build.yml `
+  --branch main `
+  --status success `
+  --limit 1 `
+  --json databaseId `
+  --jq ".[0].databaseId"
+
+gh run download $RunId `
+  --repo ERPNEXT-PAKISTAN/Hikvision-Sync `
+  --name HikvisionSyncManager-win-x64 `
+  --dir "$Destination"
+```
+
+If no build exists, start one from GitHub or run:
+
+```powershell
+gh workflow run windows-build.yml `
+  --repo ERPNEXT-PAKISTAN/Hikvision-Sync `
+  --ref main
+
+gh run watch --repo ERPNEXT-PAKISTAN/Hikvision-Sync
+```
+
+Wait until the workflow is marked **completed / success**, then repeat the download command.
+
+### 4A. Install with the installer
+
+```powershell
+$Installer = Get-ChildItem -Path $Destination -Filter "HikvisionSyncManager-Setup.exe" -Recurse |
+  Select-Object -First 1
+
+if (-not $Installer) {
+  throw "HikvisionSyncManager-Setup.exe was not found."
+}
+
+Start-Process -FilePath $Installer.FullName -Wait
+```
+
+Follow the setup wizard. The application does not require a separate .NET installation.
+
+To start it later:
+
+```powershell
+Start-Menu search: "Hikvision Sync Manager"
+```
+
+### 4B. Run the portable version
+
+If the artifact contains `HikvisionSyncManager-Portable-win-x64.zip`:
+
+```powershell
+$PortableZip = Get-ChildItem -Path $Destination `
+  -Filter "HikvisionSyncManager-Portable-win-x64.zip" `
+  -Recurse |
+  Select-Object -First 1
+
+$PortableFolder = "$env:USERPROFILE\Downloads\HikvisionSyncManager-Portable"
+Remove-Item -Recurse -Force $PortableFolder -ErrorAction SilentlyContinue
+Expand-Archive -LiteralPath $PortableZip.FullName -DestinationPath $PortableFolder -Force
+Start-Process -FilePath "$PortableFolder\HikvisionSyncManager.exe"
+```
+
+You may instead right-click the ZIP and select **Extract All**, then run
+`HikvisionSyncManager.exe`.
+
 ## Configuration
 
 Use the GUI to configure:
