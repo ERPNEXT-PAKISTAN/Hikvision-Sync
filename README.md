@@ -24,6 +24,15 @@ No GitHub account or password is required.
 4. Follow the setup wizard.
 5. Open **Hikvision Sync Manager** from the Start Menu.
 
+### Updating to a new version
+
+Download the newer `HikvisionSyncManager-Setup.exe` and run it. The installer upgrades in place:
+the same application ID is used, so existing configuration and SQLite attendance history are
+preserved in Windows LocalAppData.
+
+Uninstall/reinstall is also safe, but an upgrade is the recommended method. Keep the existing
+SQLite database and configuration directory unless you intentionally want a clean installation.
+
 ### Download historical attendance
 
 Open **Schedule**, select **Manual backfill from date** and **Manual backfill to date**, then click

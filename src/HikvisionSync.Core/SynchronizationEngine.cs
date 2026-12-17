@@ -19,7 +19,8 @@ public sealed class SynchronizationEngine
         AppConfiguration configuration,
         CancellationToken cancellationToken,
         DateTimeOffset? from = null,
-        DateTimeOffset? to = null)
+        DateTimeOffset? to = null,
+        IProgress<SyncProgress>? progress = null)
     {
         await _queue.InitializeAsync(cancellationToken);
         var retrieved = 0;
@@ -30,22 +31,35 @@ public sealed class SynchronizationEngine
 
         foreach (var device in configuration.Devices.Where(x => x.Enabled))
         {
+            progress?.Report(new SyncProgress("Hikvision", device.Host, "Receiving",
+                0, 0, "Connecting to device"));
             try
             {
                 var events = await _hikvision.GetAttendanceAsync(device, start, end, cancellationToken);
                 retrieved += events.Count;
+                progress?.Report(new SyncProgress("Hikvision", device.Host, "Received",
+                    events.Count, events.Count, $"{events.Count} attendance event(s) received"));
                 foreach (var attendance in events)
                     queued += await _queue.EnqueueAsync(attendance, cancellationToken) > 0 ? 1 : 0;
             }
-            catch (Exception)
+            catch (Exception exception)
             {
+                progress?.Report(new SyncProgress("Hikvision", device.Host, "Failed",
+                    0, 0, exception.Message));
             }
         }
 
         var submitted = 0;
         var failed = 0;
-        foreach (var item in await _queue.GetPendingAsync(500, cancellationToken))
+        var pending = await _queue.GetPendingAsync(500, cancellationToken);
+        progress?.Report(new SyncProgress("ERPNext", configuration.ErpNext.BaseUrl, "Sending",
+            0, pending.Count, $"{pending.Count} queued event(s)"));
+        var sentIndex = 0;
+        foreach (var item in pending)
         {
+            sentIndex++;
+            progress?.Report(new SyncProgress("ERPNext", item.Attendance.EmployeeNumber, "Sending",
+                sentIndex, pending.Count, $"Employee {item.Attendance.EmployeeNumber}"));
             try
             {
                 var employee = await _erpNext.GetEmployeeByAttendanceIdAsync(
@@ -58,6 +72,9 @@ public sealed class SynchronizationEngine
                         $"No active ERPNext employee has attendance_device_id '{item.Attendance.EmployeeNumber}'",
                         cancellationToken);
                     failed++;
+                    progress?.Report(new SyncProgress("ERPNext", item.Attendance.EmployeeNumber,
+                        "Failed", sentIndex, pending.Count,
+                        $"No active Employee with attendance_device_id {item.Attendance.EmployeeNumber}"));
                     continue;
                 }
 
@@ -67,11 +84,18 @@ public sealed class SynchronizationEngine
                     employee,
                     cancellationToken);
                 if (result.Success)
+                {
                     await _queue.MarkSubmittedAsync(item.Id, cancellationToken);
+                    progress?.Report(new SyncProgress("ERPNext", item.Attendance.EmployeeNumber,
+                        "Sent", sentIndex, pending.Count,
+                        result.AlreadyExists ? "ERPNext already contained this checkin" : "Employee Checkin submitted"));
+                }
                 else
                 {
                     await _queue.MarkFailedAsync(item.Id, result.Error ?? "ERPNext submission failed", cancellationToken);
                     failed++;
+                    progress?.Report(new SyncProgress("ERPNext", item.Attendance.EmployeeNumber,
+                        "Failed", sentIndex, pending.Count, result.Error));
                     continue;
                 }
                 submitted++;
@@ -80,6 +104,8 @@ public sealed class SynchronizationEngine
             {
                 await _queue.MarkFailedAsync(item.Id, exception.Message, cancellationToken);
                 failed++;
+                progress?.Report(new SyncProgress("ERPNext", item.Attendance.EmployeeNumber,
+                    "Failed", sentIndex, pending.Count, exception.Message));
             }
         }
 

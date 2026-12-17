@@ -73,7 +73,7 @@ public sealed class MainForm : Form
         Controls.Add(statusBar);
 
         _tray.Text = Text;
-        _tray.Icon = SystemIcons.Application;
+        _tray.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application;
         _tray.Visible = true;
         _tray.ContextMenuStrip = new ContextMenuStrip();
         _tray.ContextMenuStrip.Items.Add("Show", null, (_, _) => ShowWindow());
@@ -405,9 +405,13 @@ public sealed class MainForm : Form
         if (_engine is null)
             return;
         SetStatus("Synchronizing devices and ERPNext queue...", StatusKind.Info);
+        var progress = new Progress<SyncProgress>(ReportLiveProgress);
         try
         {
-            var result = await _engine.SynchronizeAsync(_configuration, CancellationToken.None);
+            var result = await _engine.SynchronizeAsync(
+                _configuration,
+                CancellationToken.None,
+                progress: progress);
             var kind = result.Failed > 0 ? StatusKind.Warning : StatusKind.Success;
             SetStatus($"SYNC COMPLETE - Retrieved {result.Retrieved}, queued {result.Queued}, " +
                       $"submitted {result.Submitted}, failed {result.Failed}.", kind);
@@ -438,6 +442,7 @@ public sealed class MainForm : Form
         _configuration.SyncToDate = _syncTo.Value.Date;
         await SaveConfigurationAsync(false);
         SetStatus($"Downloading Hikvision events from {_syncFrom.Value:d} to {_syncTo.Value:d}...", StatusKind.Info);
+        var progress = new Progress<SyncProgress>(ReportLiveProgress);
 
         try
         {
@@ -445,7 +450,8 @@ public sealed class MainForm : Form
                 _configuration,
                 CancellationToken.None,
                 from,
-                to);
+                to,
+                progress);
             await RefreshStatusAsync(result);
             SetStatus($"BACKFILL COMPLETE - {_syncFrom.Value:d} to {_syncTo.Value:d}: " +
                       $"{result.Retrieved} received, {result.Queued} queued, " +
@@ -508,6 +514,33 @@ public sealed class MainForm : Form
         var erpNext = new ErpNextClient(
             new HttpClient { Timeout = TimeSpan.FromSeconds(_configuration.ApiTimeoutSeconds) });
         _engine = new SynchronizationEngine(hikvision, erpNext, _queue);
+    }
+
+    private void ReportLiveProgress(SyncProgress progress)
+    {
+        var message = progress.Side == "Hikvision"
+            ? $"Hikvision {progress.Target}: {progress.State}"
+            : $"ERPNext {progress.Target}: {progress.State}";
+        if (!string.IsNullOrWhiteSpace(progress.Detail))
+            message += $" — {progress.Detail}";
+        if (progress.Total > 0)
+            message += $" ({progress.Current}/{progress.Total})";
+
+        var kind = progress.State == "Failed"
+            ? StatusKind.Error
+            : progress.State == "Received" || progress.State == "Sent"
+                ? StatusKind.Success
+                : StatusKind.Info;
+        SetStatus(message, kind);
+
+        if (progress.Side == "Hikvision")
+            _deviceStatus.Text = progress.State == "Failed"
+                ? $"Hikvision {progress.Target}: Failed — {progress.Detail}"
+                : $"Hikvision {progress.Target}: {progress.State}";
+        else
+            _erpStatus.Text = progress.Total > 0
+                ? $"ERPNext: {progress.State} {progress.Current}/{progress.Total} — {progress.Detail}"
+                : $"ERPNext: {progress.State} — {progress.Detail}";
     }
 
     private async Task RefreshStatusAsync(SyncResult result)

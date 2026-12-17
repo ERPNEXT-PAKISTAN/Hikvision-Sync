@@ -1,7 +1,7 @@
 #define AppName "Hikvision Sync Manager"
 #define AppExeName "HikvisionSyncManager.exe"
 #define AppPublisher "Hikvision Sync Manager"
-#define AppVersion "1.2.0"
+#define AppVersion "1.3.0"
 
 [Setup]
 AppId={{B0E9D6F6-4A74-4D77-A5A8-2D7B8E8D5E8C}
@@ -18,6 +18,7 @@ SolidCompression=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 UninstallDisplayIcon={app}\{#AppExeName}
+SetupIconFile=..\src\HikvisionSync.Windows\appicon.ico
 
 [Files]
 Source: "..\outputs\windows-x64\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs

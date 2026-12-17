@@ -36,3 +36,11 @@ public sealed record AttendanceEvent(
     string SourceRecordKey);
 
 public sealed record SyncResult(int Retrieved, int Queued, int Submitted, int Failed);
+
+public sealed record SyncProgress(
+    string Side,
+    string Target,
+    string State,
+    int Current,
+    int Total,
+    string? Detail = null);
