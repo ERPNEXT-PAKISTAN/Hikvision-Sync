@@ -5,6 +5,8 @@ namespace HikvisionSync.Windows;
 
 public sealed class MainForm : Form
 {
+    private enum StatusKind { Info, Success, Warning, Error }
+
     private readonly AppConfiguration _configuration = new();
     private readonly WindowsDpapiCredentialStore _credentialStore = new();
     private readonly WindowsStartup _startup = new();
@@ -19,6 +21,8 @@ public sealed class MainForm : Form
     private readonly TextBox _devicePassword = new() { UseSystemPasswordChar = true };
     private readonly CheckBox _startupCheck = new();
     private readonly Label _status = new();
+    private readonly Label _connectionIndicator = new();
+    private readonly ListBox _deviceList = new();
     private readonly NumericUpDown _interval = new() { Minimum = 1, Maximum = 1440, Value = 15 };
     private JsonConfigurationStore _configurationStore = null!;
     private AttendanceQueue _queue = null!;
@@ -38,6 +42,20 @@ public sealed class MainForm : Form
         tab.TabPages.Add(BuildSchedulePage());
         tab.TabPages.Add(BuildStatusPage());
         Controls.Add(tab);
+
+        var statusBar = new Panel
+        {
+            Dock = DockStyle.Bottom,
+            Height = 42,
+            BackColor = Color.WhiteSmoke,
+            Padding = new Padding(10)
+        };
+        _connectionIndicator.Text = "● Not checked";
+        _connectionIndicator.ForeColor = Color.DarkGray;
+        _connectionIndicator.Dock = DockStyle.Fill;
+        _connectionIndicator.Font = new Font(_connectionIndicator.Font, FontStyle.Bold);
+        statusBar.Controls.Add(_connectionIndicator);
+        Controls.Add(statusBar);
 
         _tray.Text = Text;
         _tray.Icon = SystemIcons.Application;
@@ -77,6 +95,7 @@ public sealed class MainForm : Form
         _startupCheck.Checked = _startup.IsEnabled();
         _timer.Interval = (int)_interval.Value * 60 * 1000;
         _timer.Start();
+        SetStatus("Application ready.", StatusKind.Info);
         _ = SyncNowAsync();
 
         if (Environment.GetCommandLineArgs().Contains("--background", StringComparer.OrdinalIgnoreCase))
@@ -91,7 +110,7 @@ public sealed class MainForm : Form
             Dock = DockStyle.Fill,
             ColumnCount = 2,
             Padding = new Padding(20),
-            RowCount = 6
+            RowCount = 8
         };
         panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35));
         panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 65));
@@ -102,9 +121,25 @@ public sealed class MainForm : Form
         var autoDetect = new Button { Text = "Auto-detect / Test", AutoSize = true };
         autoDetect.Click += async (_, _) => await TestDeviceAsync();
         panel.Controls.Add(autoDetect, 0, 4);
-        var add = new Button { Text = "Add device", AutoSize = true };
-        add.Click += async (_, _) => await AddDeviceAsync();
-        panel.Controls.Add(add, 1, 4);
+        var save = new Button { Text = "Test and Save Device", AutoSize = true };
+        save.Click += async (_, _) => await AddDeviceAsync();
+        panel.Controls.Add(save, 1, 4);
+        _deviceList.Dock = DockStyle.Fill;
+        panel.Controls.Add(new Label
+        {
+            Text = "Saved devices",
+            AutoSize = true,
+            Anchor = AnchorStyles.Left
+        }, 0, 5);
+        panel.Controls.Add(_deviceList, 1, 5);
+        panel.Controls.Add(new Label
+        {
+            Text = "Enter IP or host, Hikvision username and password.",
+            AutoSize = true
+        }, 1, 6);
+        var remove = new Button { Text = "Remove Selected Device", AutoSize = true };
+        remove.Click += async (_, _) => await RemoveSelectedDeviceAsync();
+        panel.Controls.Add(remove, 1, 7);
         page.Controls.Add(panel);
         return page;
     }
@@ -149,7 +184,7 @@ public sealed class MainForm : Form
         {
             _startup.SetEnabled(_startupCheck.Checked);
             _timer.Interval = (int)_interval.Value * 60 * 1000;
-            _status.Text = "Startup and schedule settings applied.";
+            SetStatus("Startup and schedule settings applied successfully.", StatusKind.Success);
         };
         panel.Controls.Add(save, 1, 2);
         page.Controls.Add(panel);
@@ -180,8 +215,27 @@ public sealed class MainForm : Form
         panel.Controls.Add(control, 1, row);
     }
 
+    private async Task RemoveSelectedDeviceAsync()
+    {
+        if (_deviceList.SelectedIndex < 0)
+        {
+            SetStatus("Select a saved device from the list before removing.", StatusKind.Warning);
+            return;
+        }
+        var index = _deviceList.SelectedIndex;
+        if (index >= 0 && index < _configuration.Devices.Count)
+        {
+            var removed = _configuration.Devices[index];
+            _configuration.Devices.RemoveAt(index);
+            await SaveConfigurationAsync(false);
+            RebuildEngine();
+            SetStatus($"Saved device removed: {removed.Host}", StatusKind.Success);
+        }
+    }
+
     private async Task TestDeviceAsync()
     {
+        SetStatus("Testing Hikvision connection...", StatusKind.Info);
         try
         {
             var device = ReadDevice();
@@ -190,35 +244,63 @@ public sealed class MainForm : Form
                 var discovered = await new HikvisionDiscovery().DiscoverAsync(CancellationToken.None);
                 if (discovered.Count == 0)
                 {
-                    _status.Text = "No Hikvision device detected on the local network.";
+                    SetStatus("No Hikvision device detected on the local network.", StatusKind.Warning);
                     return;
                 }
                 _deviceHost.Text = discovered[0];
                 device = ReadDevice();
             }
-            var zone = TimeZoneInfo.FindSystemTimeZoneById(
-                OperatingSystem.IsWindows() ? "Central European Standard Time" : "Europe/Berlin");
+            var zone = FindTimeZone(_configuration.TimeZoneId);
             var client = new HikvisionClient(new HttpClientFactoryStub(), zone);
             var info = await client.GetDeviceInfoAsync(device, CancellationToken.None);
-            _status.Text = $"Device connected: {info.Model} / {info.SerialNumber}";
+            SetStatus($"CONNECTED - {device.Host}: {info.Model} ({info.SerialNumber})", StatusKind.Success);
         }
         catch (Exception exception)
         {
-            _status.Text = $"Device test failed: {exception.Message}";
+            SetStatus($"NOT CONNECTED - {exception.Message}", StatusKind.Error);
         }
     }
 
     private async Task AddDeviceAsync()
     {
         var device = ReadDevice();
-        if (string.IsNullOrWhiteSpace(device.Host) || string.IsNullOrWhiteSpace(device.Username))
+        if (string.IsNullOrWhiteSpace(device.Host) ||
+            string.IsNullOrWhiteSpace(device.Username) ||
+            string.IsNullOrWhiteSpace(device.Password))
         {
-            _status.Text = "Host and username are required.";
+            SetStatus("Device not saved: host, username and password are required.", StatusKind.Warning);
             return;
         }
-        _configuration.Devices.Add(device);
-        await SaveConfigurationAsync();
-        _status.Text = $"Added device {device.Name}";
+
+        SetStatus("Testing Hikvision connection before saving...", StatusKind.Info);
+        try
+        {
+            var zone = FindTimeZone(_configuration.TimeZoneId);
+            var client = new HikvisionClient(new HttpClientFactoryStub(), zone);
+            var info = await client.GetDeviceInfoAsync(device, CancellationToken.None);
+
+            var existing = _configuration.Devices.FirstOrDefault(x =>
+                x.Host.Equals(device.Host, StringComparison.OrdinalIgnoreCase));
+            if (existing is null)
+                _configuration.Devices.Add(device);
+            else
+            {
+                existing.Name = string.IsNullOrWhiteSpace(device.Name) ? device.Host : device.Name;
+                existing.Username = device.Username;
+                existing.Password = device.Password;
+                existing.Enabled = true;
+            }
+
+            await SaveConfigurationAsync(false);
+            RefreshDeviceList();
+            RebuildEngine();
+            SetStatus($"CONNECTED AND SAVED - {device.Host}: {info.Model} ({info.SerialNumber})",
+                StatusKind.Success);
+        }
+        catch (Exception exception)
+        {
+            SetStatus($"NOT SAVED - Connection failed: {exception.Message}", StatusKind.Error);
+        }
     }
 
     private DeviceConfiguration ReadDevice() => new()
@@ -231,43 +313,58 @@ public sealed class MainForm : Form
 
     private async Task TestErpAsync()
     {
+        SetStatus("Testing ERPNext connection...", StatusKind.Info);
         try
         {
             ReadErpIntoConfiguration();
             var erp = new ErpNextClient(new HttpClient());
             var ok = await erp.PingAsync(_configuration.ErpNext, CancellationToken.None);
-            _status.Text = ok ? "ERPNext connection successful." : "ERPNext authentication failed.";
+            SetStatus(ok
+                ? "ERPNext connected successfully."
+                : "ERPNext authentication failed. Check base URL, API Key and API Secret.",
+                ok ? StatusKind.Success : StatusKind.Error);
         }
         catch (Exception exception)
         {
-            _status.Text = $"ERPNext test failed: {exception.Message}";
+            SetStatus($"ERPNext connection failed: {exception.Message}", StatusKind.Error);
         }
     }
 
-    private async Task SaveConfigurationAsync()
+    private async Task SaveConfigurationAsync(bool showStatus = true)
     {
         if (_configurationStore is null)
             return;
-        ReadErpIntoConfiguration();
-        _configuration.SyncIntervalMinutes = (int)_interval.Value;
-        await _configurationStore.SaveAsync(_configuration, CancellationToken.None);
-        _status.Text = "Configuration saved.";
+        try
+        {
+            ReadErpIntoConfiguration();
+            _configuration.SyncIntervalMinutes = (int)_interval.Value;
+            await _configurationStore.SaveAsync(_configuration, CancellationToken.None);
+            RefreshDeviceList();
+            RebuildEngine();
+            if (showStatus)
+                SetStatus("Configuration saved successfully.", StatusKind.Success);
+        }
+        catch (Exception exception)
+        {
+            SetStatus($"Configuration could not be saved: {exception.Message}", StatusKind.Error);
+        }
     }
 
     private async Task SyncNowAsync()
     {
         if (_engine is null)
             return;
+        SetStatus("Synchronizing devices and ERPNext queue...", StatusKind.Info);
         try
         {
             var result = await _engine.SynchronizeAsync(_configuration, CancellationToken.None);
-            _status.Text = $"Synced: {result.Retrieved} retrieved, {result.Queued} queued, " +
-                           $"{result.Submitted} submitted, {result.Failed} failed.";
-            _tray.Text = _status.Text;
+            var kind = result.Failed > 0 ? StatusKind.Warning : StatusKind.Success;
+            SetStatus($"SYNC COMPLETE - Retrieved {result.Retrieved}, queued {result.Queued}, " +
+                      $"submitted {result.Submitted}, failed {result.Failed}.", kind);
         }
         catch (Exception exception)
         {
-            _status.Text = $"Synchronization error: {exception.Message}";
+            SetStatus($"Synchronization failed: {exception.Message}", StatusKind.Error);
         }
     }
 
@@ -290,6 +387,67 @@ public sealed class MainForm : Form
         _apiKey.Text = _configuration.ErpNext.ApiKey;
         _apiSecret.Text = _configuration.ErpNext.ApiSecret;
         _interval.Value = Math.Clamp(_configuration.SyncIntervalMinutes, 1, 1440);
+        RefreshDeviceList();
+    }
+
+    private void RefreshDeviceList()
+    {
+        _deviceList.BeginUpdate();
+        _deviceList.Items.Clear();
+        foreach (var device in _configuration.Devices)
+        {
+            var name = string.IsNullOrWhiteSpace(device.Name) ? device.Host : device.Name;
+            _deviceList.Items.Add($"{name} - {device.Host} ({(device.Enabled ? "Enabled" : "Disabled")})");
+        }
+        _deviceList.EndUpdate();
+    }
+
+    private void RebuildEngine()
+    {
+        if (_queue is null)
+            return;
+        var zone = FindTimeZone(_configuration.TimeZoneId);
+        var hikvision = new HikvisionClient(
+            new HttpClientFactoryStub(),
+            zone,
+            _configuration.ApiTimeoutSeconds);
+        var erpNext = new ErpNextClient(
+            new HttpClient { Timeout = TimeSpan.FromSeconds(_configuration.ApiTimeoutSeconds) });
+        _engine = new SynchronizationEngine(hikvision, erpNext, _queue);
+    }
+
+    private static TimeZoneInfo FindTimeZone(string timezoneId)
+    {
+        try
+        {
+            return TimeZoneInfo.FindSystemTimeZoneById(timezoneId);
+        }
+        catch
+        {
+            return OperatingSystem.IsWindows()
+                ? TimeZoneInfo.FindSystemTimeZoneById("Pakistan Standard Time")
+                : TimeZoneInfo.FindSystemTimeZoneById("Asia/Karachi");
+        }
+    }
+
+    private void SetStatus(string message, StatusKind kind)
+    {
+        _status.Text = message;
+        _connectionIndicator.Text = kind switch
+        {
+            StatusKind.Success => $"● {message}",
+            StatusKind.Error => $"● {message}",
+            StatusKind.Warning => $"● {message}",
+            _ => $"● {message}"
+        };
+        _connectionIndicator.ForeColor = kind switch
+        {
+            StatusKind.Success => Color.FromArgb(22, 163, 74),
+            StatusKind.Error => Color.FromArgb(220, 38, 38),
+            StatusKind.Warning => Color.FromArgb(180, 83, 9),
+            _ => Color.FromArgb(71, 85, 105)
+        };
+        _tray.Text = message;
     }
 
     private void ShowWindow()

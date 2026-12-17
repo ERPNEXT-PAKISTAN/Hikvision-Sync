@@ -23,7 +23,11 @@ public sealed class HikvisionClient : IHikvisionClient
     public async Task<DeviceInfo> GetDeviceInfoAsync(DeviceConfiguration device, CancellationToken cancellationToken)
     {
         using var http = CreateClient(device);
-        var response = await http.GetAsync($"http://{NormalizeHost(device.Host)}/ISAPI/System/deviceInfo", cancellationToken);
+        var response = await http.GetAsync($"{GetScheme(device.Host)}://{NormalizeHost(device.Host)}/ISAPI/System/deviceInfo", cancellationToken);
+        if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+            throw new HttpRequestException("Authentication failed: check the Hikvision username and password.", null, response.StatusCode);
+        if (!response.IsSuccessStatusCode)
+            throw new HttpRequestException($"Device returned HTTP {(int)response.StatusCode} ({response.ReasonPhrase}).", null, response.StatusCode);
         response.EnsureSuccessStatusCode();
         return AttendanceParser.ParseDeviceInfo(await response.Content.ReadAsStringAsync(cancellationToken));
     }
@@ -56,7 +60,7 @@ public sealed class HikvisionClient : IHikvisionClient
             };
             using var content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
             using var response = await http.PostAsync(
-                $"http://{NormalizeHost(device.Host)}/ISAPI/AccessControl/AcsEvent?format=json",
+                $"{GetScheme(device.Host)}://{NormalizeHost(device.Host)}/ISAPI/AccessControl/AcsEvent?format=json",
                 content,
                 cancellationToken);
             response.EnsureSuccessStatusCode();
@@ -85,4 +89,7 @@ public sealed class HikvisionClient : IHikvisionClient
     private static string NormalizeHost(string host) =>
         host.Trim().Replace("http://", "", StringComparison.OrdinalIgnoreCase)
             .Replace("https://", "", StringComparison.OrdinalIgnoreCase).TrimEnd('/');
+
+    private static string GetScheme(string host) =>
+        host.TrimStart().StartsWith("https://", StringComparison.OrdinalIgnoreCase) ? "https" : "http";
 }

@@ -24,16 +24,23 @@ public sealed class DigestAuthenticationHandler : HttpClientHandler
             !first.Headers.WwwAuthenticate.Any(x => x.Scheme.Equals("Digest", StringComparison.OrdinalIgnoreCase)))
             return first;
 
-        var challenge = first.Headers.WwwAuthenticate
-            .First(x => x.Scheme.Equals("Digest", StringComparison.OrdinalIgnoreCase))
-            .Parameter ?? "";
+        var challengeHeader = first.Headers.WwwAuthenticate
+            .First(x => x.Scheme.Equals("Digest", StringComparison.OrdinalIgnoreCase));
+        var challenge = challengeHeader.Parameter ?? "";
+        if (string.IsNullOrWhiteSpace(challenge))
+            challenge = first.Headers.GetValues("WWW-Authenticate")
+                .FirstOrDefault()?
+                .Split(' ', 2).ElementAtOrDefault(1) ?? "";
         var parameters = ParseChallenge(challenge);
         var uri = request.RequestUri!;
         var nc = "00000001";
         var cnonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(8)).ToLowerInvariant();
         var qop = parameters.TryGetValue("qop", out var qopValue) ? qopValue.Trim('"').Split(',')[0] : "";
-        var realm = parameters["realm"].Trim('"');
-        var nonce = parameters["nonce"].Trim('"');
+        if (!parameters.TryGetValue("realm", out var realmValue) ||
+            !parameters.TryGetValue("nonce", out var nonceValue))
+            throw new InvalidOperationException("Device returned an incomplete HTTP Digest challenge.");
+        var realm = realmValue.Trim('"');
+        var nonce = nonceValue.Trim('"');
 
         var ha1 = Md5Hex($"{_username}:{realm}:{_password}");
         var ha2 = Md5Hex($"{request.Method}:{uri.PathAndQuery}");
