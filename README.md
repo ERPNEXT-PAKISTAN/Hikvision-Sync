@@ -24,6 +24,15 @@ No GitHub account or password is required.
 4. Follow the setup wizard.
 5. Open **Hikvision Sync Manager** from the Start Menu.
 
+### Download historical attendance
+
+Open **Schedule**, select **Manual backfill from date** and **Manual backfill to date**, then click
+**Download old events and sync**. This retrieves and submits events for the selected dates. It is
+not limited to the automatic 3-day lookback.
+
+The automatic sync remains a 3-day lookback by default and runs at the configured interval. The
+SQLite queue keeps failed attendance events until ERPNext accepts them or they are corrected.
+
 The installer installs all required application and .NET runtime files. It does not require
 Python, Node.js, Git, Visual Studio, a database server or a separate .NET installation.
 

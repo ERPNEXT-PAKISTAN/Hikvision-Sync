@@ -34,6 +34,7 @@ public interface IAttendanceQueue
     Task MarkSubmittedAsync(long queueId, CancellationToken cancellationToken);
     Task MarkFailedAsync(long queueId, string error, CancellationToken cancellationToken);
     Task<int> CountPendingAsync(CancellationToken cancellationToken);
+    Task<IReadOnlyList<QueueFailure>> GetRecentFailuresAsync(int maxCount, CancellationToken cancellationToken);
 }
 
 public interface ICredentialStore
@@ -51,3 +52,5 @@ public interface IWindowsStartup
 public sealed record DeviceInfo(string Model, string SerialNumber, string Firmware);
 public sealed record QueuedAttendance(long Id, AttendanceEvent Attendance, int AttemptCount);
 public sealed record ErpNextSubmissionResult(bool Success, bool AlreadyExists, string? Error);
+public sealed record QueueFailure(long Id, string EmployeeNumber, string TimestampUtc,
+    string DeviceId, int AttemptCount, string? Error);

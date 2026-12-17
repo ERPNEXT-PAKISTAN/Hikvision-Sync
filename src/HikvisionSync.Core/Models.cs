@@ -8,6 +8,8 @@ public sealed class AppConfiguration
     public int LookbackDays { get; set; } = 3;
     public int ApiTimeoutSeconds { get; set; } = 30;
     public string TimeZoneId { get; set; } = "Asia/Karachi";
+    public DateTime? SyncFromDate { get; set; }
+    public DateTime? SyncToDate { get; set; }
 }
 
 public sealed class DeviceConfiguration

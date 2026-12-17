@@ -24,6 +24,21 @@ public sealed class MainForm : Form
     private readonly Label _connectionIndicator = new();
     private readonly ListBox _deviceList = new();
     private readonly NumericUpDown _interval = new() { Minimum = 1, Maximum = 1440, Value = 15 };
+    private readonly DateTimePicker _syncFrom = new()
+    {
+        Format = DateTimePickerFormat.Short,
+        Width = 180
+    };
+    private readonly DateTimePicker _syncTo = new()
+    {
+        Format = DateTimePickerFormat.Short,
+        Width = 180
+    };
+    private readonly Label _deviceStatus = new();
+    private readonly Label _erpStatus = new();
+    private readonly Label _queueStatus = new();
+    private readonly Label _lastSyncStatus = new();
+    private readonly DataGridView _errorGrid = new();
     private JsonConfigurationStore _configurationStore = null!;
     private AttendanceQueue _queue = null!;
     private SynchronizationEngine _engine = null!;
@@ -172,21 +187,31 @@ public sealed class MainForm : Form
     private TabPage BuildSchedulePage()
     {
         var page = new TabPage("Schedule");
-        var panel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Padding = new Padding(20), RowCount = 4 };
+        var panel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Padding = new Padding(20), RowCount = 7 };
         panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35));
         panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 65));
         panel.Controls.Add(new Label { Text = "Sync interval (minutes)", AutoSize = true }, 0, 0);
         panel.Controls.Add(_interval, 1, 0);
         panel.Controls.Add(_startupCheck, 1, 1);
         panel.Controls.Add(new Label { Text = "Start automatically with Windows", AutoSize = true }, 0, 1);
+        panel.Controls.Add(new Label { Text = "Manual backfill from date", AutoSize = true }, 0, 2);
+        panel.Controls.Add(_syncFrom, 1, 2);
+        panel.Controls.Add(new Label { Text = "Manual backfill to date", AutoSize = true }, 0, 3);
+        panel.Controls.Add(_syncTo, 1, 3);
+        var backfill = new Button { Text = "Download old events and sync", AutoSize = true };
+        backfill.Click += async (_, _) => await SyncRangeAsync();
+        panel.Controls.Add(backfill, 1, 4);
         var save = new Button { Text = "Apply", AutoSize = true };
         save.Click += (_, _) =>
         {
             _startup.SetEnabled(_startupCheck.Checked);
             _timer.Interval = (int)_interval.Value * 60 * 1000;
+            _configuration.SyncFromDate = _syncFrom.Value.Date;
+            _configuration.SyncToDate = _syncTo.Value.Date.AddDays(1).AddTicks(-1);
             SetStatus("Startup and schedule settings applied successfully.", StatusKind.Success);
+            _ = SaveConfigurationAsync(false);
         };
-        panel.Controls.Add(save, 1, 2);
+        panel.Controls.Add(save, 1, 5);
         page.Controls.Add(panel);
         return page;
     }
@@ -194,16 +219,41 @@ public sealed class MainForm : Form
     private TabPage BuildStatusPage()
     {
         var page = new TabPage("Status");
-        var panel = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(20), RowCount = 3 };
+        var panel = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            Padding = new Padding(20),
+            ColumnCount = 1,
+            RowCount = 8
+        };
         _status.Text = "Ready";
         _status.AutoSize = true;
+        _deviceStatus.Text = "Hikvision: Not checked";
+        _erpStatus.Text = "ERPNext: Not checked";
+        _queueStatus.Text = "Queue: Not checked";
+        _lastSyncStatus.Text = "Last sync: Never";
+        foreach (var label in new[] { _deviceStatus, _erpStatus, _queueStatus, _lastSyncStatus })
+            label.AutoSize = true;
+
         panel.Controls.Add(_status, 0, 0);
+        panel.Controls.Add(_deviceStatus, 0, 1);
+        panel.Controls.Add(_erpStatus, 0, 2);
+        panel.Controls.Add(_queueStatus, 0, 3);
+        panel.Controls.Add(_lastSyncStatus, 0, 4);
+
+        _errorGrid.Dock = DockStyle.Fill;
+        _errorGrid.ReadOnly = true;
+        _errorGrid.AllowUserToAddRows = false;
+        _errorGrid.AllowUserToResizeRows = false;
+        _errorGrid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
+        panel.Controls.Add(_errorGrid, 0, 5);
+
         var sync = new Button { Text = "Sync now", AutoSize = true };
         sync.Click += async (_, _) => await SyncNowAsync();
-        panel.Controls.Add(sync, 0, 1);
+        panel.Controls.Add(sync, 0, 6);
         var quit = new Button { Text = "Exit application", AutoSize = true };
         quit.Click += (_, _) => ExitApplication();
-        panel.Controls.Add(quit, 0, 2);
+        panel.Controls.Add(quit, 0, 7);
         page.Controls.Add(panel);
         return page;
     }
@@ -361,10 +411,50 @@ public sealed class MainForm : Form
             var kind = result.Failed > 0 ? StatusKind.Warning : StatusKind.Success;
             SetStatus($"SYNC COMPLETE - Retrieved {result.Retrieved}, queued {result.Queued}, " +
                       $"submitted {result.Submitted}, failed {result.Failed}.", kind);
+            await RefreshStatusAsync(result);
         }
         catch (Exception exception)
         {
             SetStatus($"Synchronization failed: {exception.Message}", StatusKind.Error);
+        }
+    }
+
+    private async Task SyncRangeAsync()
+    {
+        if (_engine is null)
+            return;
+        var from = new DateTimeOffset(_syncFrom.Value.Date,
+            TimeZoneInfo.Local.GetUtcOffset(_syncFrom.Value.Date));
+        var to = new DateTimeOffset(_syncTo.Value.Date.AddDays(1).AddTicks(-1),
+            TimeZoneInfo.Local.GetUtcOffset(_syncTo.Value.Date));
+
+        if (to <= from)
+        {
+            SetStatus("Backfill failed: 'From date' must be before 'To date'.", StatusKind.Warning);
+            return;
+        }
+
+        _configuration.SyncFromDate = _syncFrom.Value.Date;
+        _configuration.SyncToDate = _syncTo.Value.Date;
+        await SaveConfigurationAsync(false);
+        SetStatus($"Downloading Hikvision events from {_syncFrom.Value:d} to {_syncTo.Value:d}...", StatusKind.Info);
+
+        try
+        {
+            var result = await _engine.SynchronizeAsync(
+                _configuration,
+                CancellationToken.None,
+                from,
+                to);
+            await RefreshStatusAsync(result);
+            SetStatus($"BACKFILL COMPLETE - {_syncFrom.Value:d} to {_syncTo.Value:d}: " +
+                      $"{result.Retrieved} received, {result.Queued} queued, " +
+                      $"{result.Submitted} sent to ERPNext, {result.Failed} failed.",
+                      result.Failed > 0 ? StatusKind.Warning : StatusKind.Success);
+        }
+        catch (Exception exception)
+        {
+            SetStatus($"Backfill failed: {exception.Message}", StatusKind.Error);
         }
     }
 
@@ -387,6 +477,10 @@ public sealed class MainForm : Form
         _apiKey.Text = _configuration.ErpNext.ApiKey;
         _apiSecret.Text = _configuration.ErpNext.ApiSecret;
         _interval.Value = Math.Clamp(_configuration.SyncIntervalMinutes, 1, 1440);
+        _syncFrom.Value = _configuration.SyncFromDate?.Date
+            ?? DateTime.Today.AddDays(-7);
+        _syncTo.Value = _configuration.SyncToDate?.Date
+            ?? DateTime.Today;
         RefreshDeviceList();
     }
 
@@ -414,6 +508,39 @@ public sealed class MainForm : Form
         var erpNext = new ErpNextClient(
             new HttpClient { Timeout = TimeSpan.FromSeconds(_configuration.ApiTimeoutSeconds) });
         _engine = new SynchronizationEngine(hikvision, erpNext, _queue);
+    }
+
+    private async Task RefreshStatusAsync(SyncResult result)
+    {
+        _deviceStatus.Text = $"Hikvision: {result.Retrieved} events received";
+        _erpStatus.Text = $"ERPNext: {result.Submitted} submitted, {result.Failed} failed";
+
+        if (_queue is not null)
+        {
+            var pending = await _queue.CountPendingAsync(CancellationToken.None);
+            _queueStatus.Text = $"SQLite queue: {pending} waiting or retrying";
+            var failures = await _queue.GetRecentFailuresAsync(50, CancellationToken.None);
+            _errorGrid.Columns.Clear();
+            _errorGrid.Columns.Add("employee", "Employee");
+            _errorGrid.Columns.Add("timestamp", "Attendance time");
+            _errorGrid.Columns.Add("device", "Device");
+            _errorGrid.Columns.Add("attempts", "Attempts");
+            _errorGrid.Columns.Add("error", "Failure reason");
+            _errorGrid.Rows.Clear();
+            foreach (var failure in failures)
+            {
+                _errorGrid.Rows.Add(
+                    failure.EmployeeNumber,
+                    failure.TimestampUtc,
+                    failure.DeviceId,
+                    failure.AttemptCount,
+                    failure.Error ?? "");
+            }
+        }
+
+        _lastSyncStatus.Text =
+            $"Last sync: {DateTime.Now:yyyy-MM-dd HH:mm:ss} — " +
+            $"{result.Retrieved} received, {result.Submitted} sent";
     }
 
     private static TimeZoneInfo FindTimeZone(string timezoneId)

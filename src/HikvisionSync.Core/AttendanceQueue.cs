@@ -113,6 +113,36 @@ public sealed class AttendanceQueue : IAttendanceQueue
         return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken));
     }
 
+    public async Task<IReadOnlyList<QueueFailure>> GetRecentFailuresAsync(
+        int maxCount,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = new SqliteConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+        var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT id, employee_number, timestamp_utc, device_id, attempt_count, COALESCE(last_error,'')
+            FROM attendance_queue
+            WHERE status='failed'
+            ORDER BY updated_at DESC
+            LIMIT $limit
+            """;
+        command.Parameters.AddWithValue("$limit", maxCount);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var failures = new List<QueueFailure>();
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            failures.Add(new QueueFailure(
+                reader.GetInt64(0),
+                reader.GetString(1),
+                reader.GetString(2),
+                reader.GetString(3),
+                reader.GetInt32(4),
+                reader.GetString(5)));
+        }
+        return failures;
+    }
+
     private async Task UpdateAsync(long queueId, string status, string? error, CancellationToken cancellationToken)
     {
         await using var connection = new SqliteConnection(_connectionString);

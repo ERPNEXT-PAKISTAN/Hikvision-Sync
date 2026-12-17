@@ -17,14 +17,16 @@ public sealed class SynchronizationEngine
 
     public async Task<SyncResult> SynchronizeAsync(
         AppConfiguration configuration,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        DateTimeOffset? from = null,
+        DateTimeOffset? to = null)
     {
         await _queue.InitializeAsync(cancellationToken);
         var retrieved = 0;
         var queued = 0;
 
-        var start = DateTimeOffset.UtcNow.AddDays(-configuration.LookbackDays);
-        var end = DateTimeOffset.UtcNow;
+        var start = from ?? DateTimeOffset.UtcNow.AddDays(-configuration.LookbackDays);
+        var end = to ?? DateTimeOffset.UtcNow;
 
         foreach (var device in configuration.Devices.Where(x => x.Enabled))
         {
