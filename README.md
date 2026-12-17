@@ -78,6 +78,10 @@ Open **ERPNext** and enter:
 - Latitude used for employee checkins
 - Longitude used for employee checkins
 
+The application normally gets coordinates automatically from `https://ipinfo.io/json` once per
+sync, matching the reference ERPNext integration behavior. If lookup fails, it uses the configured
+latitude/longitude, then the default coordinates `31.312872, 74.2220218`.
+
 Click **Test ERPNext connection**, then **Save configuration**.
 
 Configure the synchronization interval on the **Schedule** page. Employees do not require CSV

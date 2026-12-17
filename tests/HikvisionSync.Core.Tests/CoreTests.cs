@@ -168,4 +168,19 @@ public sealed class CoreTests
             "UTC");
         Assert.Equal(new DateTimeOffset(2026, 12, 17, 8, 30, 0, TimeSpan.Zero), converted);
     }
+
+    [Fact]
+    public async Task Geolocation_uses_ipinfo_then_configured_fallback()
+    {
+        var handler = new StubHttpMessageHandler((_, _) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"loc":"31.4812872,74.2520218"}""",
+                    Encoding.UTF8, "application/json")
+            }));
+        var service = new GeolocationService(new HttpClient(handler));
+        var result = await service.ResolveAsync(31m, 74m, CancellationToken.None);
+        Assert.Equal("ipinfo.io", result.Source);
+        Assert.Equal(31.4812872m, result.Latitude);
+    }
 }

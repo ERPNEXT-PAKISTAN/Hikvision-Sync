@@ -29,6 +29,7 @@ public sealed class ErpNextConfiguration
     public string ApiSecret { get; set; } = "";
     public decimal? Latitude { get; set; }
     public decimal? Longitude { get; set; }
+    public bool UseAutomaticGeolocation { get; set; } = true;
 }
 
 public sealed record AttendanceEvent(

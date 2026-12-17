@@ -49,6 +49,20 @@ public sealed class SynchronizationEngine
             }
         }
 
+        if (configuration.ErpNext.UseAutomaticGeolocation)
+        {
+            using var geoHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+            var geolocation = await new GeolocationService(geoHttp).ResolveAsync(
+                configuration.ErpNext.Latitude,
+                configuration.ErpNext.Longitude,
+                cancellationToken);
+            configuration.ErpNext.Latitude = geolocation.Latitude;
+            configuration.ErpNext.Longitude = geolocation.Longitude;
+            progress?.Report(new SyncProgress("ERPNext", configuration.ErpNext.BaseUrl,
+                "Geolocation", 1, 1,
+                $"{geolocation.Source}: {geolocation.Latitude}, {geolocation.Longitude}"));
+        }
+
         var submitted = 0;
         var failed = 0;
         var pending = await _queue.GetPendingAsync(500, cancellationToken);

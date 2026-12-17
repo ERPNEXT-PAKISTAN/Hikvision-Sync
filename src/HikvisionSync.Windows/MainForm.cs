@@ -17,6 +17,12 @@ public sealed class MainForm : Form
     private readonly TextBox _apiSecret = new() { UseSystemPasswordChar = true };
     private readonly TextBox _latitude = new();
     private readonly TextBox _longitude = new();
+    private readonly CheckBox _useIpGeolocation = new()
+    {
+        Text = "Get location automatically from public IP (ipinfo.io)",
+        Checked = true,
+        AutoSize = true
+    };
     private readonly TextBox _deviceHost = new();
     private readonly TextBox _deviceName = new();
     private readonly TextBox _deviceUser = new();
@@ -169,7 +175,7 @@ public sealed class MainForm : Form
             Dock = DockStyle.Fill,
             ColumnCount = 2,
             Padding = new Padding(20),
-            RowCount = 7
+            RowCount = 9
         };
         panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35));
         panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 65));
@@ -178,12 +184,16 @@ public sealed class MainForm : Form
         AddField(panel, "API Secret", _apiSecret, 2);
         AddField(panel, "Checkin Latitude", _latitude, 3);
         AddField(panel, "Checkin Longitude", _longitude, 4);
+        panel.Controls.Add(_useIpGeolocation, 1, 5);
         var test = new Button { Text = "Test ERPNext connection", AutoSize = true };
         test.Click += async (_, _) => await TestErpAsync();
-        panel.Controls.Add(test, 1, 5);
+        panel.Controls.Add(test, 1, 6);
+        var geoTest = new Button { Text = "Test Geolocation", AutoSize = true };
+        geoTest.Click += async (_, _) => await TestGeolocationAsync();
+        panel.Controls.Add(geoTest, 1, 7);
         var save = new Button { Text = "Save configuration", AutoSize = true };
         save.Click += async (_, _) => await SaveConfigurationAsync();
-        panel.Controls.Add(save, 1, 6);
+        panel.Controls.Add(save, 1, 8);
         page.Controls.Add(panel);
         return page;
     }
@@ -384,6 +394,31 @@ public sealed class MainForm : Form
         }
     }
 
+    private async Task TestGeolocationAsync()
+    {
+        SetStatus("Testing public-IP geolocation...", StatusKind.Info);
+        try
+        {
+            ReadErpIntoConfiguration();
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+            var result = await new GeolocationService(http).ResolveAsync(
+                _configuration.ErpNext.Latitude,
+                _configuration.ErpNext.Longitude,
+                CancellationToken.None);
+            _latitude.Text = result.Latitude.ToString(
+                System.Globalization.CultureInfo.InvariantCulture);
+            _longitude.Text = result.Longitude.ToString(
+                System.Globalization.CultureInfo.InvariantCulture);
+            SetStatus($"Geolocation resolved from {result.Source}: " +
+                      $"{result.Latitude}, {result.Longitude}",
+                StatusKind.Success);
+        }
+        catch (Exception exception)
+        {
+            SetStatus($"Geolocation test failed: {exception.Message}", StatusKind.Error);
+        }
+    }
+
     private async Task SaveConfigurationAsync(bool showStatus = true)
     {
         if (_configurationStore is null)
@@ -477,6 +512,7 @@ public sealed class MainForm : Form
             decimal.TryParse(_latitude.Text, out var latitude) ? latitude : null;
         _configuration.ErpNext.Longitude =
             decimal.TryParse(_longitude.Text, out var longitude) ? longitude : null;
+        _configuration.ErpNext.UseAutomaticGeolocation = _useIpGeolocation.Checked;
     }
 
     private void CopyConfiguration(AppConfiguration loaded)
@@ -494,6 +530,7 @@ public sealed class MainForm : Form
             System.Globalization.CultureInfo.InvariantCulture) ?? "";
         _longitude.Text = _configuration.ErpNext.Longitude?.ToString(
             System.Globalization.CultureInfo.InvariantCulture) ?? "";
+        _useIpGeolocation.Checked = _configuration.ErpNext.UseAutomaticGeolocation;
         _interval.Value = Math.Clamp(_configuration.SyncIntervalMinutes, 1, 1440);
         _syncFrom.Value = _configuration.SyncFromDate?.Date
             ?? DateTime.Today.AddDays(-7);
