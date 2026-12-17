@@ -1,0 +1,132 @@
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+
+namespace HikvisionSync.Core;
+
+public sealed class ErpNextClient : IErpNextClient
+{
+    private readonly HttpClient _httpClient;
+    private readonly int _timeoutSeconds;
+
+    public ErpNextClient(HttpClient httpClient, int timeoutSeconds = 30)
+    {
+        _httpClient = httpClient;
+        _timeoutSeconds = timeoutSeconds;
+        _httpClient.Timeout = TimeSpan.FromSeconds(timeoutSeconds);
+    }
+
+    public async Task<bool> PingAsync(ErpNextConfiguration configuration, CancellationToken cancellationToken)
+    {
+        using var request = CreateRequest(configuration, HttpMethod.Get,
+            "api/method/frappe.auth.get_logged_user");
+        using var response = await _httpClient.SendAsync(request, cancellationToken);
+        return response.IsSuccessStatusCode;
+    }
+
+    public async Task<string?> GetEmployeeByAttendanceIdAsync(
+        ErpNextConfiguration configuration,
+        string attendanceDeviceId,
+        CancellationToken cancellationToken)
+    {
+        var url = "api/resource/Employee" +
+            "?fields=[\"name\",\"status\"]&filters=[[\"attendance_device_id\",\"=\",\"" +
+            Uri.EscapeDataString(attendanceDeviceId) + "\"]]&limit_page_length=1";
+        using var request = CreateRequest(configuration, HttpMethod.Get, url);
+        using var response = await _httpClient.SendAsync(request, cancellationToken);
+        if (!response.IsSuccessStatusCode)
+            return null;
+        var json = await response.Content.ReadAsStringAsync(cancellationToken);
+        using var document = JsonDocument.Parse(json);
+        if (!document.RootElement.TryGetProperty("data", out var data) ||
+            data.ValueKind != JsonValueKind.Array ||
+            data.GetArrayLength() == 0)
+            return null;
+        var employee = data[0];
+        if (employee.TryGetProperty("status", out var status) &&
+            !(status.GetString() ?? "").Equals("Active", StringComparison.OrdinalIgnoreCase))
+            return null;
+        return employee.TryGetProperty("name", out var name) ? name.GetString() : null;
+    }
+
+    public async Task<ErpNextSubmissionResult> SubmitEmployeeCheckinAsync(
+        ErpNextConfiguration configuration,
+        AttendanceEvent attendance,
+        string employeeName,
+        CancellationToken cancellationToken)
+    {
+        var duplicateUrl = $"api/resource/Employee%20Checkin" +
+            $"?filters=[[\"employee\",\"=\",\"{Uri.EscapeDataString(employeeName)}\"]," +
+            $"[\"time\",\"=\",\"{Uri.EscapeDataString(attendance.Timestamp.ToString("yyyy-MM-dd'T'HH:mm:ss"))}\"]]";
+        using var duplicateRequest = CreateRequest(configuration, HttpMethod.Get, duplicateUrl);
+        using var duplicateResponse = await _httpClient.SendAsync(duplicateRequest, cancellationToken);
+        if (duplicateResponse.IsSuccessStatusCode)
+        {
+            var duplicateJson = await duplicateResponse.Content.ReadAsStringAsync(cancellationToken);
+            using var duplicateDocument = JsonDocument.Parse(duplicateJson);
+            if (duplicateDocument.RootElement.TryGetProperty("data", out var data) &&
+                data.ValueKind == JsonValueKind.Array && data.GetArrayLength() > 0)
+                return new ErpNextSubmissionResult(true, true, null);
+        }
+
+        var payload = new
+        {
+            employee = employeeName,
+            time = attendance.Timestamp.ToString("yyyy-MM-dd'T'HH:mm:ss"),
+            log_type = await GetLogTypeAsync(attendance, employeeName, configuration, cancellationToken),
+            device_id = attendance.DeviceId
+        };
+        using var content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+        using var request = CreateRequest(configuration, HttpMethod.Post, "api/resource/Employee%20Checkin", content);
+        using var response = await _httpClient.SendAsync(request, cancellationToken);
+        var body = await response.Content.ReadAsStringAsync(cancellationToken);
+        if (response.IsSuccessStatusCode)
+            return new ErpNextSubmissionResult(true, false, null);
+        if ((int)response.StatusCode == 409 || body.Contains("duplicate", StringComparison.OrdinalIgnoreCase))
+            return new ErpNextSubmissionResult(true, true, null);
+        return new ErpNextSubmissionResult(false, false, $"HTTP {(int)response.StatusCode}: {body}");
+    }
+
+    private async Task<string> GetLogTypeAsync(
+        AttendanceEvent attendance,
+        string employeeName,
+        ErpNextConfiguration configuration,
+        CancellationToken cancellationToken)
+    {
+        var url = $"api/resource/Employee%20Checkin" +
+            $"?fields=[\"time\",\"log_type\"]&filters=[[\"employee\",\"=\",\"{Uri.EscapeDataString(employeeName)}\"]," +
+            $"[\"time\",\"<=\",\"{Uri.EscapeDataString(attendance.Timestamp.ToString("yyyy-MM-dd'T'23:59:59"))}\"]]&order_by=time asc";
+        using var request = CreateRequest(configuration, HttpMethod.Get, url);
+        using var response = await _httpClient.SendAsync(request, cancellationToken);
+        if (!response.IsSuccessStatusCode)
+            return "IN";
+        var json = await response.Content.ReadAsStringAsync(cancellationToken);
+        using var document = JsonDocument.Parse(json);
+        if (!document.RootElement.TryGetProperty("data", out var data) ||
+            data.ValueKind != JsonValueKind.Array)
+            return "IN";
+        if (data.GetArrayLength() == 0)
+            return "IN";
+        var last = data[data.GetArrayLength() - 1];
+        var lastLogType = last.TryGetProperty("log_type", out var logType)
+            ? logType.GetString()
+            : null;
+        return lastLogType?.Equals("IN", StringComparison.OrdinalIgnoreCase) == true ? "OUT" : "IN";
+    }
+
+    private static HttpRequestMessage CreateRequest(
+        ErpNextConfiguration configuration,
+        HttpMethod method,
+        string relativeUrl,
+        HttpContent? content = null)
+    {
+        var baseUrl = configuration.BaseUrl.TrimEnd('/');
+        var request = new HttpRequestMessage(method, $"{baseUrl}/{relativeUrl}");
+        request.Headers.Authorization = new AuthenticationHeaderValue(
+            "token",
+            $"{configuration.ApiKey}:{configuration.ApiSecret}");
+        if (content is not null)
+            request.Content = content;
+        return request;
+    }
+}

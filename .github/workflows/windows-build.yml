@@ -1,0 +1,79 @@
+name: Windows build
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  windows-build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Restore
+        run: dotnet restore .\HikvisionSyncManager.slnx
+
+      - name: Core tests
+        run: dotnet test .\tests\HikvisionSync.Core.Tests\HikvisionSync.Core.Tests.csproj -c Release
+
+      - name: Windows tests
+        run: dotnet test .\tests\HikvisionSync.Windows.Tests\HikvisionSync.Windows.Tests.csproj -c Release
+
+      - name: Compile Windows application
+        run: dotnet build .\src\HikvisionSync.Windows\HikvisionSync.Windows.csproj -c Release -r win-x64 -p:EnableWindowsTargeting=true
+
+      - name: Publish self-contained Windows application
+        run: dotnet publish .\src\HikvisionSync.Windows\HikvisionSync.Windows.csproj -c Release -r win-x64 --self-contained true -p:EnableWindowsTargeting=true -o .\outputs\windows-x64
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup --no-progress -y
+
+      - name: Compile installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          & $iscc ".\installer\HikvisionSyncManager.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify installer
+        shell: pwsh
+        run: |
+          if (-not (Test-Path ".\outputs\HikvisionSyncManager-Setup.exe")) {
+            throw "Installer was not generated"
+          }
+
+      - name: Create portable archive
+        shell: pwsh
+        run: Compress-Archive -Path .\outputs\windows-x64\* -DestinationPath .\outputs\HikvisionSyncManager-Portable-win-x64.zip -Force
+
+      - name: Generate SHA-256 checksums
+        shell: pwsh
+        run: |
+          Get-FileHash .\outputs\HikvisionSyncManager-Setup.exe -Algorithm SHA256 |
+            Select-Object @{N='SHA256';E={$_.Hash}}, @{N='File';E={'HikvisionSyncManager-Setup.exe'}} |
+            ConvertTo-Csv -NoTypeInformation |
+            Out-File .\outputs\SHA256SUMS.csv -Encoding utf8
+          Get-FileHash .\outputs\HikvisionSyncManager-Portable-win-x64.zip -Algorithm SHA256 |
+            Select-Object @{N='SHA256';E={$_.Hash}}, @{N='File';E={'HikvisionSyncManager-Portable-win-x64.zip'}} |
+            ForEach-Object { "$($_.SHA256)  $($_.File)" } |
+            Add-Content .\outputs\SHA256SUMS.txt
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: HikvisionSyncManager-win-x64
+          path: |
+            outputs/HikvisionSyncManager-Setup.exe
+            outputs/HikvisionSyncManager-Portable-win-x64.zip
+            outputs/SHA256SUMS.txt
+            outputs/SHA256SUMS.csv

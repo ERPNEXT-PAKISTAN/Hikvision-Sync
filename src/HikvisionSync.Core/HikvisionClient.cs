@@ -1,0 +1,88 @@
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+
+namespace HikvisionSync.Core;
+
+public sealed class HikvisionClient : IHikvisionClient
+{
+    private readonly TimeZoneInfo _destinationTimeZone;
+    private readonly TimeZoneInfo _sourceTimeZone;
+    private readonly int _timeoutSeconds;
+    private readonly IHttpClientFactory _httpClientFactory;
+
+    public HikvisionClient(IHttpClientFactory httpClientFactory, TimeZoneInfo destinationTimeZone, int timeoutSeconds = 30,
+        TimeZoneInfo? sourceTimeZone = null)
+    {
+        _httpClientFactory = httpClientFactory;
+        _destinationTimeZone = destinationTimeZone;
+        _sourceTimeZone = sourceTimeZone ?? TimeZoneInfo.Local;
+        _timeoutSeconds = timeoutSeconds;
+    }
+
+    public async Task<DeviceInfo> GetDeviceInfoAsync(DeviceConfiguration device, CancellationToken cancellationToken)
+    {
+        using var http = CreateClient(device);
+        var response = await http.GetAsync($"http://{NormalizeHost(device.Host)}/ISAPI/System/deviceInfo", cancellationToken);
+        response.EnsureSuccessStatusCode();
+        return AttendanceParser.ParseDeviceInfo(await response.Content.ReadAsStringAsync(cancellationToken));
+    }
+
+    public async Task<IReadOnlyList<AttendanceEvent>> GetAttendanceAsync(
+        DeviceConfiguration device,
+        DateTimeOffset start,
+        DateTimeOffset end,
+        CancellationToken cancellationToken)
+    {
+        using var http = CreateClient(device);
+        var all = new List<AttendanceEvent>();
+        var position = 0;
+        const int pageSize = 30;
+
+        while (true)
+        {
+            var payload = new
+            {
+                AcsEventCond = new
+                {
+                    searchID = Guid.NewGuid().ToString("N")[..12],
+                    searchResultPosition = position,
+                    maxResults = pageSize,
+                    major = 5,
+                    minor = 75,
+                    startTime = start.ToString("yyyy-MM-dd'T'HH:mm:ssK"),
+                    endTime = end.ToString("yyyy-MM-dd'T'HH:mm:ssK")
+                }
+            };
+            using var content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+            using var response = await http.PostAsync(
+                $"http://{NormalizeHost(device.Host)}/ISAPI/AccessControl/AcsEvent?format=json",
+                content,
+                cancellationToken);
+            response.EnsureSuccessStatusCode();
+            var json = await response.Content.ReadAsStringAsync(cancellationToken);
+            var page = AttendanceParser.ParseJson(json, device.Host, _sourceTimeZone, _destinationTimeZone);
+            all.AddRange(page);
+            if (page.Count < pageSize)
+                break;
+            position += page.Count;
+        }
+        return all;
+    }
+
+    private HttpClient CreateClient(DeviceConfiguration device)
+    {
+        var handler = new DigestAuthenticationHandler(device.Username, device.Password)
+        {
+            ServerCertificateCustomValidationCallback = (_, _, _, _) => true
+        };
+        var client = new HttpClient(handler);
+        client.Timeout = TimeSpan.FromSeconds(_timeoutSeconds);
+        client.DefaultRequestHeaders.Authorization = null;
+        return client;
+    }
+
+    private static string NormalizeHost(string host) =>
+        host.Trim().Replace("http://", "", StringComparison.OrdinalIgnoreCase)
+            .Replace("https://", "", StringComparison.OrdinalIgnoreCase).TrimEnd('/');
+}

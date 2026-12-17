@@ -1,0 +1,127 @@
+using System.Net;
+using System.Text;
+using HikvisionSync.Core;
+using Microsoft.Data.Sqlite;
+
+namespace HikvisionSync.Core.Tests;
+
+public sealed class CoreTests
+{
+    [Fact]
+    public void Parses_device_info_xml()
+    {
+        var info = AttendanceParser.ParseDeviceInfo(
+            "<DeviceInfo><model>DS-K1T671M</model><serialNumber>SN1</serialNumber><firmwareVersion>V1.2</firmwareVersion></DeviceInfo>");
+        Assert.Equal("DS-K1T671M", info.Model);
+        Assert.Equal("SN1", info.SerialNumber);
+        Assert.Equal("V1.2", info.Firmware);
+    }
+
+    [Fact]
+    public void Parses_attendance_json()
+    {
+        var json = """{"AcsEvent":{"InfoList":[{"employeeNoString":"1001","time":"2026-12-17T08:30:00+05:00"}],"totalMatches":1}}""";
+        var zone = TimeZoneInfo.CreateCustomTimeZone("UTC", TimeSpan.Zero, "UTC", "UTC");
+        var records = AttendanceParser.ParseJson(json, "192.0.2.10", zone, zone);
+        Assert.Single(records);
+        Assert.Equal("1001", records[0].EmployeeNumber);
+        Assert.Equal("192.0.2.10", records[0].DeviceId);
+    }
+
+    [Fact]
+    public async Task SQLite_queue_prevents_duplicates_and_persists()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"hikvision-{Guid.NewGuid():N}.db");
+        try
+        {
+            var queue = new AttendanceQueue(path);
+            await queue.InitializeAsync(CancellationToken.None);
+            var attendance = new AttendanceEvent("10.0.0.1", "1001",
+                new DateTimeOffset(2026, 12, 17, 8, 30, 0, TimeSpan.Zero), "key-1");
+            await queue.EnqueueAsync(attendance, CancellationToken.None);
+            await queue.EnqueueAsync(attendance, CancellationToken.None);
+            Assert.Equal(1, await queue.CountPendingAsync(CancellationToken.None));
+
+            var pending = await queue.GetPendingAsync(10, CancellationToken.None);
+            await queue.MarkSubmittedAsync(pending[0].Id, CancellationToken.None);
+            Assert.Equal(0, await queue.CountPendingAsync(CancellationToken.None));
+        }
+        finally
+        {
+            if (File.Exists(path))
+                File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public async Task Retry_queue_keeps_failed_items_pending()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"hikvision-{Guid.NewGuid():N}.db");
+        var queue = new AttendanceQueue(path);
+        await queue.InitializeAsync(CancellationToken.None);
+        var attendance = new AttendanceEvent("10.0.0.1", "1001",
+            new DateTimeOffset(2026, 12, 17, 8, 30, 0, TimeSpan.Zero), "retry-key");
+        var id = await queue.EnqueueAsync(attendance, CancellationToken.None);
+        await queue.MarkFailedAsync(id, "timeout", CancellationToken.None);
+        Assert.Equal(1, await queue.CountPendingAsync(CancellationToken.None));
+        Assert.Single(await queue.GetPendingAsync(10, CancellationToken.None));
+        File.Delete(path);
+    }
+
+    [Fact]
+    public async Task ERPNext_resolves_employee_by_attendance_device_id()
+    {
+        var handler = new StubHttpMessageHandler((request, _) =>
+        {
+            Assert.Contains("attendance_device_id", request.RequestUri!.Query);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"data":[{"name":"EMP-0001","status":"Active"}]}""", Encoding.UTF8, "application/json")
+            });
+        });
+        var client = new ErpNextClient(new HttpClient(handler));
+        var result = await client.GetEmployeeByAttendanceIdAsync(
+            new ErpNextConfiguration { BaseUrl = "https://erp.example.test", ApiKey = "key", ApiSecret = "secret" },
+            "1001",
+            CancellationToken.None);
+        Assert.Equal("EMP-0001", result);
+    }
+
+    [Fact]
+    public async Task ERPNext_submission_detects_existing_checkin()
+    {
+        var first = true;
+        var handler = new StubHttpMessageHandler((_, _) =>
+        {
+            if (first)
+            {
+                first = false;
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"data":[{"name":"CHECKIN-1"}]}""", Encoding.UTF8, "application/json")
+                });
+            }
+            throw new InvalidOperationException("Should not submit duplicate");
+        });
+        var client = new ErpNextClient(new HttpClient(handler));
+        var attendance = new AttendanceEvent("10.0.0.1", "1001",
+            new DateTimeOffset(2026, 12, 17, 8, 30, 0, TimeSpan.Zero), "duplicate-key");
+        var result = await client.SubmitEmployeeCheckinAsync(
+            new ErpNextConfiguration { BaseUrl = "https://erp.example.test", ApiKey = "key", ApiSecret = "secret" },
+            attendance,
+            "EMP-0001",
+            CancellationToken.None);
+        Assert.True(result.Success);
+        Assert.True(result.AlreadyExists);
+    }
+
+    [Fact]
+    public void Converts_timezone_for_device_and_destination()
+    {
+        var converted = TimeZoneConverter.ConvertDeviceTime(
+            new DateTime(2026, 12, 17, 8, 30, 0),
+            "UTC",
+            "UTC");
+        Assert.Equal(new DateTimeOffset(2026, 12, 17, 8, 30, 0, TimeSpan.Zero), converted);
+    }
+}

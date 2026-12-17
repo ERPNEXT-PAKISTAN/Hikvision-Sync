@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/HikvisionSync.Core/HikvisionSync.Core.csproj" />
+    <Project Path="src/HikvisionSync.Windows/HikvisionSync.Windows.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/HikvisionSync.Core.Tests/HikvisionSync.Core.Tests.csproj" />
+    <Project Path="tests/HikvisionSync.Windows.Tests/HikvisionSync.Windows.Tests.csproj" />
+  </Folder>
+</Solution>

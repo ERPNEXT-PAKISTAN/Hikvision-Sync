@@ -1,0 +1,53 @@
+using System.Net.Http;
+
+namespace HikvisionSync.Core;
+
+public interface IHikvisionClient
+{
+    Task<DeviceInfo> GetDeviceInfoAsync(DeviceConfiguration device, CancellationToken cancellationToken);
+    Task<IReadOnlyList<AttendanceEvent>> GetAttendanceAsync(
+        DeviceConfiguration device,
+        DateTimeOffset start,
+        DateTimeOffset end,
+        CancellationToken cancellationToken);
+}
+
+public interface IErpNextClient
+{
+    Task<bool> PingAsync(ErpNextConfiguration configuration, CancellationToken cancellationToken);
+    Task<string?> GetEmployeeByAttendanceIdAsync(
+        ErpNextConfiguration configuration,
+        string attendanceDeviceId,
+        CancellationToken cancellationToken);
+    Task<ErpNextSubmissionResult> SubmitEmployeeCheckinAsync(
+        ErpNextConfiguration configuration,
+        AttendanceEvent attendance,
+        string employeeName,
+        CancellationToken cancellationToken);
+}
+
+public interface IAttendanceQueue
+{
+    Task InitializeAsync(CancellationToken cancellationToken);
+    Task<long> EnqueueAsync(AttendanceEvent attendance, CancellationToken cancellationToken);
+    Task<IReadOnlyList<QueuedAttendance>> GetPendingAsync(int maxCount, CancellationToken cancellationToken);
+    Task MarkSubmittedAsync(long queueId, CancellationToken cancellationToken);
+    Task MarkFailedAsync(long queueId, string error, CancellationToken cancellationToken);
+    Task<int> CountPendingAsync(CancellationToken cancellationToken);
+}
+
+public interface ICredentialStore
+{
+    Task<string> ProtectAsync(string plaintext);
+    Task<string> UnprotectAsync(string protectedText);
+}
+
+public interface IWindowsStartup
+{
+    bool IsEnabled();
+    void SetEnabled(bool enabled);
+}
+
+public sealed record DeviceInfo(string Model, string SerialNumber, string Firmware);
+public sealed record QueuedAttendance(long Id, AttendanceEvent Attendance, int AttemptCount);
+public sealed record ErpNextSubmissionResult(bool Success, bool AlreadyExists, string? Error);
