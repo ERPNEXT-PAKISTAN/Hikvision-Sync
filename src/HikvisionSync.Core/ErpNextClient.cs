@@ -74,7 +74,9 @@ public sealed class ErpNextClient : IErpNextClient
             employee = employeeName,
             time = attendance.Timestamp.ToString("yyyy-MM-dd'T'HH:mm:ss"),
             log_type = await GetLogTypeAsync(attendance, employeeName, configuration, cancellationToken),
-            device_id = attendance.DeviceId
+            device_id = attendance.DeviceId,
+            latitude = configuration.Latitude,
+            longitude = configuration.Longitude
         };
         using var content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
         using var request = CreateRequest(configuration, HttpMethod.Post, "api/resource/Employee%20Checkin", content);
@@ -84,7 +86,26 @@ public sealed class ErpNextClient : IErpNextClient
             return new ErpNextSubmissionResult(true, false, null);
         if ((int)response.StatusCode == 409 || body.Contains("duplicate", StringComparison.OrdinalIgnoreCase))
             return new ErpNextSubmissionResult(true, true, null);
-        return new ErpNextSubmissionResult(false, false, $"HTTP {(int)response.StatusCode}: {body}");
+        var detail = "ERPNext validation or submission failed";
+        if (body.Contains("Latitude and longitude values are required", StringComparison.OrdinalIgnoreCase))
+            detail = "ERPNext requires latitude and longitude. Enter them on the ERPNext page.";
+        else if (body.Contains("distance", StringComparison.OrdinalIgnoreCase))
+            detail = "Employee checkin is outside the configured shift location.";
+        else
+        {
+            try
+            {
+                using var errorDocument = JsonDocument.Parse(body);
+                if (errorDocument.RootElement.TryGetProperty("exception", out var exceptionText))
+                    detail = exceptionText.GetString()?.Split('\n')[0] ?? detail;
+            }
+            catch (JsonException)
+            {
+                detail = body.Length > 180 ? body[..180] : body;
+            }
+        }
+        return new ErpNextSubmissionResult(false, false,
+            $"HTTP {(int)response.StatusCode}: {detail}");
     }
 
     private async Task<string> GetLogTypeAsync(

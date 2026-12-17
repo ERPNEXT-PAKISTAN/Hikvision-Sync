@@ -75,6 +75,8 @@ Open **ERPNext** and enter:
 - ERPNext base URL
 - ERPNext API Key
 - ERPNext API Secret
+- Latitude used for employee checkins
+- Longitude used for employee checkins
 
 Click **Test ERPNext connection**, then **Save configuration**.
 

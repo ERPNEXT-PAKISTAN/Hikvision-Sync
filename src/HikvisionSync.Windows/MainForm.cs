@@ -15,6 +15,8 @@ public sealed class MainForm : Form
     private readonly TextBox _erpUrl = new();
     private readonly TextBox _apiKey = new();
     private readonly TextBox _apiSecret = new() { UseSystemPasswordChar = true };
+    private readonly TextBox _latitude = new();
+    private readonly TextBox _longitude = new();
     private readonly TextBox _deviceHost = new();
     private readonly TextBox _deviceName = new();
     private readonly TextBox _deviceUser = new();
@@ -167,19 +169,21 @@ public sealed class MainForm : Form
             Dock = DockStyle.Fill,
             ColumnCount = 2,
             Padding = new Padding(20),
-            RowCount = 5
+            RowCount = 7
         };
         panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35));
         panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 65));
         AddField(panel, "ERPNext base URL", _erpUrl, 0);
         AddField(panel, "API Key", _apiKey, 1);
         AddField(panel, "API Secret", _apiSecret, 2);
+        AddField(panel, "Checkin Latitude", _latitude, 3);
+        AddField(panel, "Checkin Longitude", _longitude, 4);
         var test = new Button { Text = "Test ERPNext connection", AutoSize = true };
         test.Click += async (_, _) => await TestErpAsync();
-        panel.Controls.Add(test, 1, 3);
+        panel.Controls.Add(test, 1, 5);
         var save = new Button { Text = "Save configuration", AutoSize = true };
         save.Click += async (_, _) => await SaveConfigurationAsync();
-        panel.Controls.Add(save, 1, 4);
+        panel.Controls.Add(save, 1, 6);
         page.Controls.Add(panel);
         return page;
     }
@@ -469,6 +473,10 @@ public sealed class MainForm : Form
         _configuration.ErpNext.BaseUrl = _erpUrl.Text.Trim();
         _configuration.ErpNext.ApiKey = _apiKey.Text.Trim();
         _configuration.ErpNext.ApiSecret = _apiSecret.Text;
+        _configuration.ErpNext.Latitude =
+            decimal.TryParse(_latitude.Text, out var latitude) ? latitude : null;
+        _configuration.ErpNext.Longitude =
+            decimal.TryParse(_longitude.Text, out var longitude) ? longitude : null;
     }
 
     private void CopyConfiguration(AppConfiguration loaded)
@@ -482,6 +490,10 @@ public sealed class MainForm : Form
         _erpUrl.Text = _configuration.ErpNext.BaseUrl;
         _apiKey.Text = _configuration.ErpNext.ApiKey;
         _apiSecret.Text = _configuration.ErpNext.ApiSecret;
+        _latitude.Text = _configuration.ErpNext.Latitude?.ToString(
+            System.Globalization.CultureInfo.InvariantCulture) ?? "";
+        _longitude.Text = _configuration.ErpNext.Longitude?.ToString(
+            System.Globalization.CultureInfo.InvariantCulture) ?? "";
         _interval.Value = Math.Clamp(_configuration.SyncIntervalMinutes, 1, 1440);
         _syncFrom.Value = _configuration.SyncFromDate?.Date
             ?? DateTime.Today.AddDays(-7);
@@ -607,7 +619,18 @@ public sealed class MainForm : Form
             StatusKind.Warning => Color.FromArgb(180, 83, 9),
             _ => Color.FromArgb(71, 85, 105)
         };
-        _tray.Text = message;
+        _tray.Text = GetTrayText(message);
+    }
+
+    private static string GetTrayText(string message)
+    {
+        const int maxLength = 127;
+        var compact = message.Replace("\r", " ").Replace("\n", " ");
+        while (compact.Contains("  ", StringComparison.Ordinal))
+            compact = compact.Replace("  ", " ");
+        return compact.Length <= maxLength
+            ? compact
+            : compact[..(maxLength - 3)] + "...";
     }
 
     private void ShowWindow()

@@ -27,6 +27,8 @@ public sealed class ErpNextConfiguration
     public string BaseUrl { get; set; } = "";
     public string ApiKey { get; set; } = "";
     public string ApiSecret { get; set; } = "";
+    public decimal? Latitude { get; set; }
+    public decimal? Longitude { get; set; }
 }
 
 public sealed record AttendanceEvent(

@@ -123,6 +123,43 @@ public sealed class CoreTests
     }
 
     [Fact]
+    public async Task ERPNext_submission_includes_configured_geolocation()
+    {
+        string? submittedJson = null;
+        var handler = new StubHttpMessageHandler(async (request, _) =>
+        {
+            if (request.Method == HttpMethod.Get)
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"data":[]}""", Encoding.UTF8, "application/json")
+                };
+            submittedJson = await request.Content!.ReadAsStringAsync();
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"data":{"name":"CHECKIN-1"}}""", Encoding.UTF8, "application/json")
+            };
+        });
+        var client = new ErpNextClient(new HttpClient(handler));
+        var result = await client.SubmitEmployeeCheckinAsync(
+            new ErpNextConfiguration
+            {
+                BaseUrl = "https://erp.example.test",
+                ApiKey = "key",
+                ApiSecret = "secret",
+                Latitude = 31.4812872m,
+                Longitude = 74.2520218m
+            },
+            new AttendanceEvent("10.0.0.1", "1001",
+                new DateTimeOffset(2026, 12, 17, 8, 30, 0, TimeSpan.Zero), "geo-key"),
+            "EMP-0001",
+            CancellationToken.None);
+        Assert.True(result.Success);
+        Assert.NotNull(submittedJson);
+        Assert.Contains("\"latitude\":31.4812872", submittedJson);
+        Assert.Contains("\"longitude\":74.2520218", submittedJson);
+    }
+
+    [Fact]
     public void Converts_timezone_for_device_and_destination()
     {
         var converted = TimeZoneConverter.ConvertDeviceTime(
