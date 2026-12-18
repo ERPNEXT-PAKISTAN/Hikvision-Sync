@@ -133,7 +133,7 @@ public sealed class MainForm : Form
             Dock = DockStyle.Fill,
             ColumnCount = 2,
             Padding = new Padding(20),
-            RowCount = 8
+            RowCount = 9
         };
         panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35));
         panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 65));
@@ -262,12 +262,16 @@ public sealed class MainForm : Form
         _errorGrid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
         panel.Controls.Add(_errorGrid, 0, 5);
 
+        var retry = new Button { Text = "Retry Failed / Blocked Events", AutoSize = true };
+        retry.Click += async (_, _) => await RetryFailedAsync();
+        panel.Controls.Add(retry, 0, 6);
+
         var sync = new Button { Text = "Sync now", AutoSize = true };
         sync.Click += async (_, _) => await SyncNowAsync();
-        panel.Controls.Add(sync, 0, 6);
+        panel.Controls.Add(sync, 0, 7);
         var quit = new Button { Text = "Exit application", AutoSize = true };
         quit.Click += (_, _) => ExitApplication();
-        panel.Controls.Add(quit, 0, 7);
+        panel.Controls.Add(quit, 0, 8);
         page.Controls.Add(panel);
         return page;
     }
@@ -462,6 +466,16 @@ public sealed class MainForm : Form
         }
     }
 
+    private async Task RetryFailedAsync()
+    {
+        if (_queue is null)
+            return;
+        SetStatus("Resetting failed and blocked attendance events for manual retry...", StatusKind.Info);
+        await _queue.RetryFailedAsync(CancellationToken.None);
+        SetStatus("Failed / blocked events queued for retry. Running sync now...", StatusKind.Success);
+        await SyncNowAsync();
+    }
+
     private async Task SyncRangeAsync()
     {
         if (_engine is null)
@@ -600,13 +614,15 @@ public sealed class MainForm : Form
         if (_queue is not null)
         {
             var pending = await _queue.CountPendingAsync(CancellationToken.None);
-            _queueStatus.Text = $"SQLite queue: {pending} waiting or retrying";
+            var blocked = await _queue.CountBlockedAsync(CancellationToken.None);
+            _queueStatus.Text = $"SQLite queue: {pending} waiting/retrying, {blocked} blocked";
             var failures = await _queue.GetRecentFailuresAsync(50, CancellationToken.None);
             _errorGrid.Columns.Clear();
             _errorGrid.Columns.Add("employee", "Employee");
             _errorGrid.Columns.Add("timestamp", "Attendance time");
             _errorGrid.Columns.Add("device", "Device");
             _errorGrid.Columns.Add("attempts", "Attempts");
+            _errorGrid.Columns.Add("state", "State");
             _errorGrid.Columns.Add("error", "Failure reason");
             _errorGrid.Rows.Clear();
             foreach (var failure in failures)
@@ -616,6 +632,7 @@ public sealed class MainForm : Form
                     failure.TimestampUtc,
                     failure.DeviceId,
                     failure.AttemptCount,
+                    failure.Status,
                     failure.Error ?? "");
             }
         }

@@ -81,6 +81,7 @@ public sealed class AttendanceQueue : IAttendanceQueue
             SELECT id, device_id, employee_number, timestamp_utc, source_key, attempt_count
             FROM attendance_queue
             WHERE status IN ('pending','failed')
+              AND (status='pending' OR attempt_count < 10)
             ORDER BY id LIMIT $limit
             """;
         command.Parameters.AddWithValue("$limit", maxCount);
@@ -109,12 +110,44 @@ public sealed class AttendanceQueue : IAttendanceQueue
         await UpdateAsync(queueId, "failed", error, cancellationToken);
     }
 
+    public async Task MarkBlockedAsync(long queueId, string error, CancellationToken cancellationToken)
+    {
+        await UpdateAsync(queueId, "blocked", error, cancellationToken);
+    }
+
+    public async Task RetryFailedAsync(CancellationToken cancellationToken)
+    {
+        await using var connection = new SqliteConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+        var command = connection.CreateCommand();
+        command.CommandText = """
+            UPDATE attendance_queue
+            SET status='pending', updated_at=$now
+            WHERE status IN ('failed','blocked')
+            """;
+        command.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
     public async Task<int> CountPendingAsync(CancellationToken cancellationToken)
     {
         await using var connection = new SqliteConnection(_connectionString);
         await connection.OpenAsync(cancellationToken);
         var command = connection.CreateCommand();
-        command.CommandText = "SELECT COUNT(*) FROM attendance_queue WHERE status IN ('pending','failed')";
+        command.CommandText = """
+            SELECT COUNT(*) FROM attendance_queue
+            WHERE status='pending'
+               OR (status='failed' AND attempt_count < 10)
+            """;
+        return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken));
+    }
+
+    public async Task<int> CountBlockedAsync(CancellationToken cancellationToken)
+    {
+        await using var connection = new SqliteConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+        var command = connection.CreateCommand();
+        command.CommandText = "SELECT COUNT(*) FROM attendance_queue WHERE status='blocked'";
         return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken));
     }
 
@@ -166,9 +199,9 @@ public sealed class AttendanceQueue : IAttendanceQueue
         await connection.OpenAsync(cancellationToken);
         var command = connection.CreateCommand();
         command.CommandText = """
-            SELECT id, employee_number, timestamp_utc, device_id, attempt_count, COALESCE(last_error,'')
+            SELECT id, employee_number, timestamp_utc, device_id, attempt_count, status, COALESCE(last_error,'')
             FROM attendance_queue
-            WHERE status='failed'
+            WHERE status IN ('failed','blocked')
             ORDER BY updated_at DESC
             LIMIT $limit
             """;
@@ -183,7 +216,8 @@ public sealed class AttendanceQueue : IAttendanceQueue
                 reader.GetString(2),
                 reader.GetString(3),
                 reader.GetInt32(4),
-                reader.GetString(5)));
+                reader.GetString(5),
+                reader.GetString(6)));
         }
         return failures;
     }

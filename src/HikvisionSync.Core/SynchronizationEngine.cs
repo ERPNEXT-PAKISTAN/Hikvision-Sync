@@ -95,7 +95,7 @@ public sealed class SynchronizationEngine
                     cancellationToken);
                 if (employee is null)
                 {
-                    await _queue.MarkFailedAsync(item.Id,
+                    await _queue.MarkBlockedAsync(item.Id,
                         $"No active ERPNext employee has attendance_device_id '{item.Attendance.EmployeeNumber}'",
                         cancellationToken);
                     failed++;
@@ -119,7 +119,10 @@ public sealed class SynchronizationEngine
                 }
                 else
                 {
-                    await _queue.MarkFailedAsync(item.Id, result.Error ?? "ERPNext submission failed", cancellationToken);
+                    if (IsPermanentFailure(result.Error))
+                        await _queue.MarkBlockedAsync(item.Id, result.Error ?? "ERPNext submission failed", cancellationToken);
+                    else
+                        await _queue.MarkFailedAsync(item.Id, result.Error ?? "ERPNext submission failed", cancellationToken);
                     failed++;
                     progress?.Report(new SyncProgress("ERPNext", item.Attendance.EmployeeNumber,
                         "Failed", sentIndex, pending.Count, result.Error));
@@ -129,7 +132,10 @@ public sealed class SynchronizationEngine
             }
             catch (Exception exception)
             {
-                await _queue.MarkFailedAsync(item.Id, exception.Message, cancellationToken);
+                if (IsPermanentFailure(exception.Message))
+                    await _queue.MarkBlockedAsync(item.Id, exception.Message, cancellationToken);
+                else
+                    await _queue.MarkFailedAsync(item.Id, exception.Message, cancellationToken);
                 failed++;
                 progress?.Report(new SyncProgress("ERPNext", item.Attendance.EmployeeNumber,
                     "Failed", sentIndex, pending.Count, exception.Message));
@@ -137,5 +143,20 @@ public sealed class SynchronizationEngine
         }
 
         return new SyncResult(retrieved, queued, submitted, failed);
+    }
+
+    private static bool IsPermanentFailure(string? error)
+    {
+        if (string.IsNullOrWhiteSpace(error))
+            return false;
+        var text = error.ToLowerInvariant();
+        return text.Contains("no active employee")
+            || text.Contains("attendance_device_id")
+            || text.Contains("inactive")
+            || text.Contains("not found")
+            || text.Contains("latitude and longitude")
+            || text.Contains("outside the configured")
+            || text.Contains("validation")
+            || text.Contains("permission");
     }
 }

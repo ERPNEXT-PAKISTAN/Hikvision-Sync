@@ -33,7 +33,10 @@ public interface IAttendanceQueue
     Task<IReadOnlyList<QueuedAttendance>> GetPendingAsync(int maxCount, CancellationToken cancellationToken);
     Task MarkSubmittedAsync(long queueId, CancellationToken cancellationToken);
     Task MarkFailedAsync(long queueId, string error, CancellationToken cancellationToken);
+    Task MarkBlockedAsync(long queueId, string error, CancellationToken cancellationToken);
+    Task RetryFailedAsync(CancellationToken cancellationToken);
     Task<int> CountPendingAsync(CancellationToken cancellationToken);
+    Task<int> CountBlockedAsync(CancellationToken cancellationToken);
     Task<IReadOnlyList<QueueFailure>> GetRecentFailuresAsync(int maxCount, CancellationToken cancellationToken);
     Task<DateTimeOffset?> GetDeviceCursorAsync(string deviceId, CancellationToken cancellationToken);
     Task SetDeviceCursorAsync(string deviceId, DateTimeOffset cursor, CancellationToken cancellationToken);
@@ -55,4 +58,4 @@ public sealed record DeviceInfo(string Model, string SerialNumber, string Firmwa
 public sealed record QueuedAttendance(long Id, AttendanceEvent Attendance, int AttemptCount);
 public sealed record ErpNextSubmissionResult(bool Success, bool AlreadyExists, string? Error);
 public sealed record QueueFailure(long Id, string EmployeeNumber, string TimestampUtc,
-    string DeviceId, int AttemptCount, string? Error);
+    string DeviceId, int AttemptCount, string Status, string? Error);

@@ -210,4 +210,35 @@ public sealed class CoreTests
                 try { File.Delete(path); } catch (IOException) { }
         }
     }
+
+    [Fact]
+    public async Task Blocked_event_requires_manual_retry()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"hikvision-blocked-{Guid.NewGuid():N}.db");
+        try
+        {
+            var queue = new AttendanceQueue(path);
+            await queue.InitializeAsync(CancellationToken.None);
+            var attendance = new AttendanceEvent("10.0.0.1", "1001",
+                new DateTimeOffset(2026, 12, 18, 9, 30, 0, TimeSpan.Zero), "blocked-key");
+            var id = await queue.EnqueueAsync(attendance, CancellationToken.None);
+            await queue.MarkBlockedAsync(id,
+                "No active ERPNext employee has attendance_device_id '1001'",
+                CancellationToken.None);
+
+            Assert.Empty(await queue.GetPendingAsync(10, CancellationToken.None));
+            Assert.Equal(1, await queue.CountBlockedAsync(CancellationToken.None));
+
+            await queue.RetryFailedAsync(CancellationToken.None);
+            Assert.Single(await queue.GetPendingAsync(10, CancellationToken.None));
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            if (File.Exists(path))
+                try { File.Delete(path); } catch (IOException) { }
+        }
+    }
 }

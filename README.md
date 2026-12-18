@@ -44,6 +44,11 @@ Automatic sync continues from the latest timestamp already read from each Hikvis
 retrieves new events through the current time. A saved To date does not affect the next day.
 The SQLite queue keeps failed attendance events until ERPNext accepts them or they are corrected.
 
+Temporary ERPNext/network failures retry automatically up to 10 attempts. Permanent validation
+failures, missing or inactive employees and geolocation/shift failures are marked **Blocked**.
+Blocked events do not repeat automatically. Fix the ERPNext employee or configuration, then use
+**Retry Failed / Blocked Events** on the Status page.
+
 The installer installs all required application and .NET runtime files. It does not require
 Python, Node.js, Git, Visual Studio, a database server or a separate .NET installation.
 
