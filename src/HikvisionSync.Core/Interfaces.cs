@@ -35,6 +35,8 @@ public interface IAttendanceQueue
     Task MarkFailedAsync(long queueId, string error, CancellationToken cancellationToken);
     Task<int> CountPendingAsync(CancellationToken cancellationToken);
     Task<IReadOnlyList<QueueFailure>> GetRecentFailuresAsync(int maxCount, CancellationToken cancellationToken);
+    Task<DateTimeOffset?> GetDeviceCursorAsync(string deviceId, CancellationToken cancellationToken);
+    Task SetDeviceCursorAsync(string deviceId, DateTimeOffset cursor, CancellationToken cancellationToken);
 }
 
 public interface ICredentialStore

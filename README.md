@@ -39,8 +39,10 @@ Open **Schedule**, select **Manual backfill from date** and **Manual backfill to
 **Download old events and sync**. This retrieves and submits events for the selected dates. It is
 not limited to the automatic 3-day lookback.
 
-The automatic sync remains a 3-day lookback by default and runs at the configured interval. The
-SQLite queue keeps failed attendance events until ERPNext accepts them or they are corrected.
+The From/To dates are used only by the button. They do not replace or stop normal synchronization.
+Automatic sync continues from the latest timestamp already read from each Hikvision device and
+retrieves new events through the current time. A saved To date does not affect the next day.
+The SQLite queue keeps failed attendance events until ERPNext accepts them or they are corrected.
 
 The installer installs all required application and .NET runtime files. It does not require
 Python, Node.js, Git, Visual Studio, a database server or a separate .NET installation.

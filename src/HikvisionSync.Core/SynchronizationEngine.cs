@@ -31,16 +31,29 @@ public sealed class SynchronizationEngine
 
         foreach (var device in configuration.Devices.Where(x => x.Enabled))
         {
+            var deviceStart = start;
+            if (from is null)
+            {
+                var cursor = await _queue.GetDeviceCursorAsync(device.Host, cancellationToken);
+                if (cursor.HasValue)
+                    deviceStart = cursor.Value;
+            }
+
             progress?.Report(new SyncProgress("Hikvision", device.Host, "Receiving",
                 0, 0, "Connecting to device"));
             try
             {
-                var events = await _hikvision.GetAttendanceAsync(device, start, end, cancellationToken);
+                var events = await _hikvision.GetAttendanceAsync(device, deviceStart, end, cancellationToken);
                 retrieved += events.Count;
                 progress?.Report(new SyncProgress("Hikvision", device.Host, "Received",
                     events.Count, events.Count, $"{events.Count} attendance event(s) received"));
                 foreach (var attendance in events)
                     queued += await _queue.EnqueueAsync(attendance, cancellationToken) > 0 ? 1 : 0;
+                if (from is null && events.Count > 0)
+                {
+                    var latest = events.Max(x => x.Timestamp);
+                    await _queue.SetDeviceCursorAsync(device.Host, latest, cancellationToken);
+                }
             }
             catch (Exception exception)
             {

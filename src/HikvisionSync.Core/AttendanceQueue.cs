@@ -35,6 +35,11 @@ public sealed class AttendanceQueue : IAttendanceQueue
                   created_at TEXT NOT NULL,
                   updated_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS sync_state (
+                  device_id TEXT PRIMARY KEY,
+                  last_event_utc TEXT NOT NULL,
+                  updated_at TEXT NOT NULL
+                );
                 CREATE INDEX IF NOT EXISTS idx_attendance_queue_status ON attendance_queue(status, id);
                 """;
             await command.ExecuteNonQueryAsync(cancellationToken);
@@ -111,6 +116,46 @@ public sealed class AttendanceQueue : IAttendanceQueue
         var command = connection.CreateCommand();
         command.CommandText = "SELECT COUNT(*) FROM attendance_queue WHERE status IN ('pending','failed')";
         return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken));
+    }
+
+    public async Task<DateTimeOffset?> GetDeviceCursorAsync(
+        string deviceId,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = new SqliteConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+        var command = connection.CreateCommand();
+        command.CommandText =
+            "SELECT last_event_utc FROM sync_state WHERE device_id=$device";
+        command.Parameters.AddWithValue("$device", deviceId);
+        var value = await command.ExecuteScalarAsync(cancellationToken);
+        return value is null
+            ? null
+            : DateTimeOffset.Parse(
+                value.ToString()!,
+                null,
+                System.Globalization.DateTimeStyles.RoundtripKind);
+    }
+
+    public async Task SetDeviceCursorAsync(
+        string deviceId,
+        DateTimeOffset cursor,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = new SqliteConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+        var command = connection.CreateCommand();
+        command.CommandText = """
+            INSERT INTO sync_state(device_id, last_event_utc, updated_at)
+            VALUES($device, $cursor, $now)
+            ON CONFLICT(device_id) DO UPDATE SET
+              last_event_utc=excluded.last_event_utc,
+              updated_at=excluded.updated_at
+            """;
+        command.Parameters.AddWithValue("$device", deviceId);
+        command.Parameters.AddWithValue("$cursor", cursor.UtcDateTime.ToString("O"));
+        command.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     public async Task<IReadOnlyList<QueueFailure>> GetRecentFailuresAsync(

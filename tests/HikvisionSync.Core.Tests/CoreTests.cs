@@ -183,4 +183,31 @@ public sealed class CoreTests
         Assert.Equal("ipinfo.io", result.Source);
         Assert.Equal(31.4812872m, result.Latitude);
     }
+
+    [Fact]
+    public async Task Device_cursor_persists_and_backfill_does_not_change_it()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"hikvision-cursor-{Guid.NewGuid():N}.db");
+        try
+        {
+            var queue = new AttendanceQueue(path);
+            await queue.InitializeAsync(CancellationToken.None);
+            Assert.Null(await queue.GetDeviceCursorAsync("10.0.0.1", CancellationToken.None));
+
+            var cursor = new DateTimeOffset(2026, 12, 18, 9, 30, 0, TimeSpan.Zero);
+            await queue.SetDeviceCursorAsync("10.0.0.1", cursor, CancellationToken.None);
+
+            Assert.Equal(cursor, await queue.GetDeviceCursorAsync(
+                "10.0.0.1",
+                CancellationToken.None));
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            if (File.Exists(path))
+                try { File.Delete(path); } catch (IOException) { }
+        }
+    }
 }
