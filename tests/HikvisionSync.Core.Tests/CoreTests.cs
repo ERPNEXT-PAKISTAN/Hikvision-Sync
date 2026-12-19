@@ -256,4 +256,42 @@ public sealed class CoreTests
                 try { File.Delete(path); } catch (IOException) { }
         }
     }
+
+    [Fact]
+    public async Task ERPNext_submission_uses_explicit_daily_log_type()
+    {
+        string? submittedJson = null;
+        var handler = new StubHttpMessageHandler(async (request, _) =>
+        {
+            if (request.Method == HttpMethod.Get)
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"data":[]}""", Encoding.UTF8, "application/json")
+                };
+            submittedJson = await request.Content!.ReadAsStringAsync();
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"data":{"name":"CHECKIN-1"}}""", Encoding.UTF8, "application/json")
+            };
+        });
+        var client = new ErpNextClient(new HttpClient(handler));
+        var attendance = new AttendanceEvent("10.0.0.1", "1001",
+            new DateTimeOffset(2026, 12, 19, 10, 28, 29, TimeSpan.FromHours(5)), "log-type-key");
+        var result = await client.SubmitEmployeeCheckinAsync(
+            new ErpNextConfiguration
+            {
+                BaseUrl = "https://erp.example.test",
+                ApiKey = "key",
+                ApiSecret = "secret",
+                TimeZoneId = "Asia/Karachi"
+            },
+            attendance,
+            "EMP-0001",
+            CancellationToken.None,
+            "OUT");
+
+        Assert.True(result.Success);
+        Assert.NotNull(submittedJson);
+        Assert.Contains("\"log_type\":\"OUT\"", submittedJson);
+    }
 }

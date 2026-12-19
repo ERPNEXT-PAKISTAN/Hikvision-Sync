@@ -53,7 +53,8 @@ public sealed class ErpNextClient : IErpNextClient
         ErpNextConfiguration configuration,
         AttendanceEvent attendance,
         string employeeName,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? logType = null)
     {
         var erpTime = FormatErpTime(attendance.Timestamp, configuration.TimeZoneId);
         var duplicateUrl = $"api/resource/Employee%20Checkin" +
@@ -74,7 +75,7 @@ public sealed class ErpNextClient : IErpNextClient
         {
             employee = employeeName,
             time = erpTime,
-            log_type = await GetLogTypeAsync(attendance, employeeName, configuration, cancellationToken),
+            log_type = logType ?? await GetLogTypeAsync(attendance, employeeName, configuration, cancellationToken),
             device_id = attendance.DeviceId,
             latitude = configuration.Latitude,
             longitude = configuration.Longitude

@@ -64,6 +64,14 @@ storage are still handled by Windows, and application settings remain in LocalAp
 
 ## Configure the application
 
+### Application preview
+
+![Hikvision Sync Manager Status page](assets/status-page.png)
+
+Application icon:
+
+![Hikvision Sync Manager icon](assets/app-icon.svg)
+
 Open **Devices** in the application:
 
 1. Enter the Hikvision device IP address or host.
@@ -96,6 +104,14 @@ Click **Test ERPNext connection**, then **Save configuration**.
 Configure the synchronization interval on the **Schedule** page. Employees do not require CSV
 mapping: the app looks up ERPNext Employee records where `attendance_device_id` matches the
 Hikvision employee number.
+
+On the **Schedule** page, enable **Use first punch as IN and last punch as OUT per employee per day**.
+The app then:
+
+- sends the earliest punch for an employee/date as `IN`;
+- sends the latest punch for an employee/date as `OUT`;
+- processes middle punches without creating extra Employee Checkins;
+- sends an `IN` when only one punch exists for that employee/date.
 
 ## Ubuntu development and build
 

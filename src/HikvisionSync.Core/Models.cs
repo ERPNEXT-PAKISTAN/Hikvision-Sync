@@ -10,6 +10,7 @@ public sealed class AppConfiguration
     public string TimeZoneId { get; set; } = "Asia/Karachi";
     public DateTime? SyncFromDate { get; set; }
     public DateTime? SyncToDate { get; set; }
+    public bool UseFirstInLastOut { get; set; } = true;
 }
 
 public sealed class DeviceConfiguration

@@ -25,6 +25,12 @@ public sealed class MainForm : Form
         Checked = true,
         AutoSize = true
     };
+    private readonly CheckBox _useFirstInLastOut = new()
+    {
+        Text = "Use first punch as IN and last punch as OUT per employee per day",
+        Checked = true,
+        AutoSize = true
+    };
     private readonly TextBox _deviceHost = new();
     private readonly TextBox _deviceName = new();
     private readonly TextBox _deviceUser = new();
@@ -204,7 +210,7 @@ public sealed class MainForm : Form
     private TabPage BuildSchedulePage()
     {
         var page = new TabPage("Schedule");
-        var panel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Padding = new Padding(20), RowCount = 7 };
+        var panel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Padding = new Padding(20), RowCount = 8 };
         panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35));
         panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 65));
         panel.Controls.Add(new Label { Text = "Sync interval (minutes)", AutoSize = true }, 0, 0);
@@ -218,6 +224,7 @@ public sealed class MainForm : Form
         var backfill = new Button { Text = "Download old events and sync", AutoSize = true };
         backfill.Click += async (_, _) => await SyncRangeAsync();
         panel.Controls.Add(backfill, 1, 4);
+        panel.Controls.Add(_useFirstInLastOut, 1, 5);
         var save = new Button { Text = "Apply", AutoSize = true };
         save.Click += (_, _) =>
         {
@@ -225,10 +232,11 @@ public sealed class MainForm : Form
             _timer.Interval = (int)_interval.Value * 60 * 1000;
             _configuration.SyncFromDate = _syncFrom.Value.Date;
             _configuration.SyncToDate = _syncTo.Value.Date.AddDays(1).AddTicks(-1);
+            _configuration.UseFirstInLastOut = _useFirstInLastOut.Checked;
             SetStatus("Startup and schedule settings applied successfully.", StatusKind.Success);
             _ = SaveConfigurationAsync(false);
         };
-        panel.Controls.Add(save, 1, 5);
+        panel.Controls.Add(save, 1, 6);
         page.Controls.Add(panel);
         return page;
     }
@@ -435,6 +443,7 @@ public sealed class MainForm : Form
         {
             ReadErpIntoConfiguration();
             _configuration.SyncIntervalMinutes = (int)_interval.Value;
+            _configuration.UseFirstInLastOut = _useFirstInLastOut.Checked;
             await _configurationStore.SaveAsync(_configuration, CancellationToken.None);
             RefreshDeviceList();
             RebuildEngine();
@@ -552,6 +561,7 @@ public sealed class MainForm : Form
         _useIpGeolocation.Checked = _configuration.ErpNext.UseAutomaticGeolocation;
         _erpTimeZone.Text = _configuration.ErpNext.TimeZoneId;
         _interval.Value = Math.Clamp(_configuration.SyncIntervalMinutes, 1, 1440);
+        _useFirstInLastOut.Checked = _configuration.UseFirstInLastOut;
         _syncFrom.Value = _configuration.SyncFromDate?.Date
             ?? DateTime.Today.AddDays(-7);
         _syncTo.Value = _configuration.SyncToDate?.Date

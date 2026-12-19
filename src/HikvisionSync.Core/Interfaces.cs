@@ -23,7 +23,8 @@ public interface IErpNextClient
         ErpNextConfiguration configuration,
         AttendanceEvent attendance,
         string employeeName,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        string? logType = null);
 }
 
 public interface IAttendanceQueue
