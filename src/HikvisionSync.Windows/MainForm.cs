@@ -17,6 +17,8 @@ public sealed class MainForm : Form
     private readonly TextBox _apiSecret = new() { UseSystemPasswordChar = true };
     private readonly TextBox _latitude = new();
     private readonly TextBox _longitude = new();
+    private readonly TextBox _erpTimeZone = new() { Text = "Asia/Karachi" };
+    private readonly TextBox _deviceTimeZone = new() { Text = "Asia/Karachi" };
     private readonly CheckBox _useIpGeolocation = new()
     {
         Text = "Get location automatically from public IP (ipinfo.io)",
@@ -107,8 +109,7 @@ public sealed class MainForm : Form
         CopyConfiguration(loaded);
         _queue = new AttendanceQueue(queuePath);
         await _queue.InitializeAsync(CancellationToken.None);
-        var zone = TimeZoneInfo.FindSystemTimeZoneById(
-            OperatingSystem.IsWindows() ? "Central European Standard Time" : "Europe/Berlin");
+        var zone = FindTimeZone(_configuration.ErpNext.TimeZoneId);
         var hikvision = new HikvisionClient(
             new HttpClientFactoryStub(),
             zone,
@@ -133,7 +134,7 @@ public sealed class MainForm : Form
             Dock = DockStyle.Fill,
             ColumnCount = 2,
             Padding = new Padding(20),
-            RowCount = 9
+            RowCount = 10
         };
         panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35));
         panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 65));
@@ -141,28 +142,29 @@ public sealed class MainForm : Form
         AddField(panel, "Device host / IP", _deviceHost, 1);
         AddField(panel, "Username", _deviceUser, 2);
         AddField(panel, "Password", _devicePassword, 3);
+        AddField(panel, "Device timezone", _deviceTimeZone, 4);
         var autoDetect = new Button { Text = "Auto-detect / Test", AutoSize = true };
         autoDetect.Click += async (_, _) => await TestDeviceAsync();
-        panel.Controls.Add(autoDetect, 0, 4);
+        panel.Controls.Add(autoDetect, 0, 5);
         var save = new Button { Text = "Test and Save Device", AutoSize = true };
         save.Click += async (_, _) => await AddDeviceAsync();
-        panel.Controls.Add(save, 1, 4);
+        panel.Controls.Add(save, 1, 5);
         _deviceList.Dock = DockStyle.Fill;
         panel.Controls.Add(new Label
         {
             Text = "Saved devices",
             AutoSize = true,
             Anchor = AnchorStyles.Left
-        }, 0, 5);
-        panel.Controls.Add(_deviceList, 1, 5);
+        }, 0, 6);
+        panel.Controls.Add(_deviceList, 1, 6);
         panel.Controls.Add(new Label
         {
             Text = "Enter IP or host, Hikvision username and password.",
             AutoSize = true
-        }, 1, 6);
+        }, 1, 7);
         var remove = new Button { Text = "Remove Selected Device", AutoSize = true };
         remove.Click += async (_, _) => await RemoveSelectedDeviceAsync();
-        panel.Controls.Add(remove, 1, 7);
+        panel.Controls.Add(remove, 1, 8);
         page.Controls.Add(panel);
         return page;
     }
@@ -184,16 +186,17 @@ public sealed class MainForm : Form
         AddField(panel, "API Secret", _apiSecret, 2);
         AddField(panel, "Checkin Latitude", _latitude, 3);
         AddField(panel, "Checkin Longitude", _longitude, 4);
-        panel.Controls.Add(_useIpGeolocation, 1, 5);
+        AddField(panel, "ERPNext timezone", _erpTimeZone, 5);
+        panel.Controls.Add(_useIpGeolocation, 1, 6);
         var test = new Button { Text = "Test ERPNext connection", AutoSize = true };
         test.Click += async (_, _) => await TestErpAsync();
-        panel.Controls.Add(test, 1, 6);
+        panel.Controls.Add(test, 1, 7);
         var geoTest = new Button { Text = "Test Geolocation", AutoSize = true };
         geoTest.Click += async (_, _) => await TestGeolocationAsync();
-        panel.Controls.Add(geoTest, 1, 7);
+        panel.Controls.Add(geoTest, 1, 8);
         var save = new Button { Text = "Save configuration", AutoSize = true };
         save.Click += async (_, _) => await SaveConfigurationAsync();
-        panel.Controls.Add(save, 1, 8);
+        panel.Controls.Add(save, 1, 9);
         page.Controls.Add(panel);
         return page;
     }
@@ -318,7 +321,7 @@ public sealed class MainForm : Form
                 _deviceHost.Text = discovered[0];
                 device = ReadDevice();
             }
-            var zone = FindTimeZone(_configuration.TimeZoneId);
+            var zone = FindTimeZone(_configuration.ErpNext.TimeZoneId);
             var client = new HikvisionClient(new HttpClientFactoryStub(), zone);
             var info = await client.GetDeviceInfoAsync(device, CancellationToken.None);
             SetStatus($"CONNECTED - {device.Host}: {info.Model} ({info.SerialNumber})", StatusKind.Success);
@@ -343,7 +346,7 @@ public sealed class MainForm : Form
         SetStatus("Testing Hikvision connection before saving...", StatusKind.Info);
         try
         {
-            var zone = FindTimeZone(_configuration.TimeZoneId);
+            var zone = FindTimeZone(_configuration.ErpNext.TimeZoneId);
             var client = new HikvisionClient(new HttpClientFactoryStub(), zone);
             var info = await client.GetDeviceInfoAsync(device, CancellationToken.None);
 
@@ -376,7 +379,8 @@ public sealed class MainForm : Form
         Name = _deviceName.Text.Trim(),
         Host = _deviceHost.Text.Trim(),
         Username = _deviceUser.Text.Trim(),
-        Password = _devicePassword.Text
+        Password = _devicePassword.Text,
+        TimeZoneId = _deviceTimeZone.Text.Trim()
     };
 
     private async Task TestErpAsync()
@@ -527,6 +531,7 @@ public sealed class MainForm : Form
         _configuration.ErpNext.Longitude =
             decimal.TryParse(_longitude.Text, out var longitude) ? longitude : null;
         _configuration.ErpNext.UseAutomaticGeolocation = _useIpGeolocation.Checked;
+        _configuration.ErpNext.TimeZoneId = _erpTimeZone.Text.Trim();
     }
 
     private void CopyConfiguration(AppConfiguration loaded)
@@ -545,6 +550,7 @@ public sealed class MainForm : Form
         _longitude.Text = _configuration.ErpNext.Longitude?.ToString(
             System.Globalization.CultureInfo.InvariantCulture) ?? "";
         _useIpGeolocation.Checked = _configuration.ErpNext.UseAutomaticGeolocation;
+        _erpTimeZone.Text = _configuration.ErpNext.TimeZoneId;
         _interval.Value = Math.Clamp(_configuration.SyncIntervalMinutes, 1, 1440);
         _syncFrom.Value = _configuration.SyncFromDate?.Date
             ?? DateTime.Today.AddDays(-7);
@@ -569,7 +575,7 @@ public sealed class MainForm : Form
     {
         if (_queue is null)
             return;
-        var zone = FindTimeZone(_configuration.TimeZoneId);
+        var zone = FindTimeZone(_configuration.ErpNext.TimeZoneId);
         var hikvision = new HikvisionClient(
             new HttpClientFactoryStub(),
             zone,

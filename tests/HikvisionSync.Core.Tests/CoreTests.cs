@@ -185,6 +185,21 @@ public sealed class CoreTests
     }
 
     [Fact]
+    public void Pakistan_attendance_time_is_not_converted_to_utc()
+    {
+        var deviceZone = TimeZoneInfo.FindSystemTimeZoneById("Asia/Karachi");
+        var erpZone = TimeZoneInfo.FindSystemTimeZoneById("Asia/Karachi");
+        var json = """{"AcsEvent":{"InfoList":[{"employeeNoString":"1001","time":"2026-12-19T10:28:29"}]}}""";
+
+        var records = AttendanceParser.ParseJson(json, "10.0.0.1", deviceZone, erpZone);
+
+        Assert.Single(records);
+        Assert.Equal(10, records[0].Timestamp.Hour);
+        Assert.Equal(28, records[0].Timestamp.Minute);
+        Assert.Equal(TimeSpan.FromHours(5), records[0].Timestamp.Offset);
+    }
+
+    [Fact]
     public async Task Device_cursor_persists_and_backfill_does_not_change_it()
     {
         var path = Path.Combine(Path.GetTempPath(), $"hikvision-cursor-{Guid.NewGuid():N}.db");

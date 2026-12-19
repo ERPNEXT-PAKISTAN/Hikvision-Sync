@@ -55,9 +55,10 @@ public sealed class ErpNextClient : IErpNextClient
         string employeeName,
         CancellationToken cancellationToken)
     {
+        var erpTime = FormatErpTime(attendance.Timestamp, configuration.TimeZoneId);
         var duplicateUrl = $"api/resource/Employee%20Checkin" +
             $"?filters=[[\"employee\",\"=\",\"{Uri.EscapeDataString(employeeName)}\"]," +
-            $"[\"time\",\"=\",\"{Uri.EscapeDataString(attendance.Timestamp.ToString("yyyy-MM-dd'T'HH:mm:ss"))}\"]]";
+            $"[\"time\",\"=\",\"{Uri.EscapeDataString(erpTime)}\"]]";
         using var duplicateRequest = CreateRequest(configuration, HttpMethod.Get, duplicateUrl);
         using var duplicateResponse = await _httpClient.SendAsync(duplicateRequest, cancellationToken);
         if (duplicateResponse.IsSuccessStatusCode)
@@ -72,7 +73,7 @@ public sealed class ErpNextClient : IErpNextClient
         var payload = new
         {
             employee = employeeName,
-            time = attendance.Timestamp.ToString("yyyy-MM-dd'T'HH:mm:ss"),
+            time = erpTime,
             log_type = await GetLogTypeAsync(attendance, employeeName, configuration, cancellationToken),
             device_id = attendance.DeviceId,
             latitude = configuration.Latitude,
@@ -116,7 +117,8 @@ public sealed class ErpNextClient : IErpNextClient
     {
         var url = $"api/resource/Employee%20Checkin" +
             $"?fields=[\"time\",\"log_type\"]&filters=[[\"employee\",\"=\",\"{Uri.EscapeDataString(employeeName)}\"]," +
-            $"[\"time\",\"<=\",\"{Uri.EscapeDataString(attendance.Timestamp.ToString("yyyy-MM-dd'T'23:59:59"))}\"]]&order_by=time asc";
+            $"[\"time\",\"<=\",\"{Uri.EscapeDataString(FormatErpTime(attendance.Timestamp,
+                configuration.TimeZoneId)[..10] + "T23:59:59")}\"]]&order_by=time asc";
         using var request = CreateRequest(configuration, HttpMethod.Get, url);
         using var response = await _httpClient.SendAsync(request, cancellationToken);
         if (!response.IsSuccessStatusCode)
@@ -133,6 +135,22 @@ public sealed class ErpNextClient : IErpNextClient
             ? logType.GetString()
             : null;
         return lastLogType?.Equals("IN", StringComparison.OrdinalIgnoreCase) == true ? "OUT" : "IN";
+    }
+
+    private static string FormatErpTime(DateTimeOffset timestamp, string timeZoneId)
+    {
+        try
+        {
+            var zone = TimeZoneInfo.FindSystemTimeZoneById(timeZoneId);
+            var local = TimeZoneInfo.ConvertTime(timestamp, zone);
+            return local.ToString("yyyy-MM-dd'T'HH:mm:ss");
+        }
+        catch
+        {
+            var fallback = TimeZoneInfo.FindSystemTimeZoneById("Asia/Karachi");
+            var local = TimeZoneInfo.ConvertTime(timestamp, fallback);
+            return local.ToString("yyyy-MM-dd'T'HH:mm:ss");
+        }
     }
 
     private static HttpRequestMessage CreateRequest(

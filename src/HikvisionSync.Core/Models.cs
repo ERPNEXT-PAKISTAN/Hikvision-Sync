@@ -20,6 +20,7 @@ public sealed class DeviceConfiguration
     public bool Enabled { get; set; } = true;
     public string Username { get; set; } = "";
     public string Password { get; set; } = "";
+    public string TimeZoneId { get; set; } = "Asia/Karachi";
 }
 
 public sealed class ErpNextConfiguration
@@ -30,6 +31,7 @@ public sealed class ErpNextConfiguration
     public decimal? Latitude { get; set; }
     public decimal? Longitude { get; set; }
     public bool UseAutomaticGeolocation { get; set; } = true;
+    public string TimeZoneId { get; set; } = "Asia/Karachi";
 }
 
 public sealed record AttendanceEvent(

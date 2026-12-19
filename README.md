@@ -82,6 +82,8 @@ Open **ERPNext** and enter:
 - ERPNext base URL
 - ERPNext API Key
 - ERPNext API Secret
+- ERPNext timezone, for Pakistan use `Asia/Karachi`
+- Hikvision device timezone, for Pakistan use `Asia/Karachi`
 - Latitude used for employee checkins
 - Longitude used for employee checkins
 

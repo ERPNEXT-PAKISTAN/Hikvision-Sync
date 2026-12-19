@@ -42,6 +42,13 @@ public sealed class HikvisionClient : IHikvisionClient
         var all = new List<AttendanceEvent>();
         var position = 0;
         const int pageSize = 30;
+        var deviceZone = ResolveTimeZone(device.TimeZoneId);
+        var localStart = TimeZoneInfo.ConvertTime(start, deviceZone);
+        var localEnd = TimeZoneInfo.ConvertTime(end, deviceZone);
+        var startOffset = deviceZone.GetUtcOffset(localStart.DateTime);
+        var endOffset = deviceZone.GetUtcOffset(localEnd.DateTime);
+        var startText = $"{localStart:yyyy-MM-dd'T'HH:mm:ss}{FormatOffset(startOffset)}";
+        var endText = $"{localEnd:yyyy-MM-dd'T'HH:mm:ss}{FormatOffset(endOffset)}";
 
         while (true)
         {
@@ -54,8 +61,8 @@ public sealed class HikvisionClient : IHikvisionClient
                     maxResults = pageSize,
                     major = 5,
                     minor = 75,
-                    startTime = start.ToString("yyyy-MM-dd'T'HH:mm:ssK"),
-                    endTime = end.ToString("yyyy-MM-dd'T'HH:mm:ssK")
+                    startTime = startText,
+                    endTime = endText
                 }
             };
             using var content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
@@ -65,7 +72,7 @@ public sealed class HikvisionClient : IHikvisionClient
                 cancellationToken);
             response.EnsureSuccessStatusCode();
             var json = await response.Content.ReadAsStringAsync(cancellationToken);
-            var page = AttendanceParser.ParseJson(json, device.Host, _sourceTimeZone, _destinationTimeZone);
+            var page = AttendanceParser.ParseJson(json, device.Host, deviceZone, _destinationTimeZone);
             all.AddRange(page);
             if (page.Count < pageSize)
                 break;
@@ -92,4 +99,23 @@ public sealed class HikvisionClient : IHikvisionClient
 
     private static string GetScheme(string host) =>
         host.TrimStart().StartsWith("https://", StringComparison.OrdinalIgnoreCase) ? "https" : "http";
+
+    private static TimeZoneInfo ResolveTimeZone(string timeZoneId)
+    {
+        try
+        {
+            return TimeZoneInfo.FindSystemTimeZoneById(timeZoneId);
+        }
+        catch
+        {
+            return TimeZoneInfo.FindSystemTimeZoneById("Asia/Karachi");
+        }
+    }
+
+    private static string FormatOffset(TimeSpan offset)
+    {
+        var sign = offset >= TimeSpan.Zero ? "+" : "-";
+        var absolute = offset.Duration();
+        return $"{sign}{absolute.Hours:00}:{absolute.Minutes:00}";
+    }
 }
