@@ -105,13 +105,16 @@ Configure the synchronization interval on the **Schedule** page. Employees do no
 mapping: the app looks up ERPNext Employee records where `attendance_device_id` matches the
 Hikvision employee number.
 
-On the **Schedule** page, enable **Use first punch as IN and last punch as OUT per employee per day**.
+On the **Schedule** page, enable **Alternate IN / OUT in punch order for each employee on the same date**.
 The app then:
 
-- sends the earliest punch for an employee/date as `IN`;
-- sends the latest punch for an employee/date as `OUT`;
-- processes middle punches without creating extra Employee Checkins;
-- sends an `IN` when only one punch exists for that employee/date.
+- sends the first punch for an employee/date as `IN`;
+- sends the second punch as `OUT`;
+- sends the third punch as `IN`;
+- sends the fourth punch as `OUT`;
+- continues alternating on the same date.
+
+The setting is saved in the Schedule page and applies to all devices and employees.
 
 ## Ubuntu development and build
 

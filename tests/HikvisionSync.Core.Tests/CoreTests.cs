@@ -294,4 +294,61 @@ public sealed class CoreTests
         Assert.NotNull(submittedJson);
         Assert.Contains("\"log_type\":\"OUT\"", submittedJson);
     }
+
+    [Theory]
+    [InlineData("", "IN")]
+    [InlineData("IN", "OUT")]
+    [InlineData("OUT", "IN")]
+    public async Task ERPNext_submission_alternates_daily_log_type(
+        string existingLogType,
+        string expectedLogType)
+    {
+        string? submittedJson = null;
+        var handler = new StubHttpMessageHandler(async (request, _) =>
+        {
+            if (request.Method == HttpMethod.Get)
+            {
+                if (request.RequestUri!.Query.Contains("filters"))
+                {
+                    if (request.RequestUri.Query.Contains("fields"))
+                        return new HttpResponseMessage(HttpStatusCode.OK)
+                        {
+                            Content = new StringContent(
+                                string.IsNullOrEmpty(existingLogType)
+                                    ? """{"data":[] }"""
+                                    : "{\"data\":[{\"log_type\":\"" + existingLogType + "\"}]}",
+                                Encoding.UTF8,
+                                "application/json")
+                        };
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("""{"data":[]}""", Encoding.UTF8, "application/json")
+                    };
+                }
+            }
+            submittedJson = await request.Content!.ReadAsStringAsync();
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"data":{"name":"CHECKIN-1"}}""", Encoding.UTF8, "application/json")
+            };
+        });
+        var client = new ErpNextClient(new HttpClient(handler));
+        var attendance = new AttendanceEvent("10.0.0.1", "1001",
+            new DateTimeOffset(2026, 12, 21, 16, 0, 0, TimeSpan.FromHours(5)), "alternating-key");
+        var result = await client.SubmitEmployeeCheckinAsync(
+            new ErpNextConfiguration
+            {
+                BaseUrl = "https://erp.example.test",
+                ApiKey = "key",
+                ApiSecret = "secret",
+                TimeZoneId = "Asia/Karachi"
+            },
+            attendance,
+            "EMP-0001",
+            CancellationToken.None);
+
+        Assert.True(result.Success);
+        Assert.NotNull(submittedJson);
+        Assert.Contains($"\"log_type\":\"{expectedLogType}\"", submittedJson);
+    }
 }

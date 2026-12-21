@@ -1,7 +1,7 @@
 #define AppName "Hikvision Sync Manager"
 #define AppExeName "HikvisionSyncManager.exe"
 #define AppPublisher "Hikvision Sync Manager"
-#define AppVersion "1.9.0"
+#define AppVersion "2.0.0"
 
 [Setup]
 AppId={{B0E9D6F6-4A74-4D77-A5A8-2D7B8E8D5E8C}

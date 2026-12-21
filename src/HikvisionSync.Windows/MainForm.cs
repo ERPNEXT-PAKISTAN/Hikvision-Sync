@@ -27,7 +27,7 @@ public sealed class MainForm : Form
     };
     private readonly CheckBox _useFirstInLastOut = new()
     {
-        Text = "Use first punch as IN and last punch as OUT per employee per day",
+        Text = "Alternate IN / OUT in punch order for each employee on the same date",
         Checked = true,
         AutoSize = true
     };

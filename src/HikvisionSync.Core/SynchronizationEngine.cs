@@ -82,33 +82,7 @@ public sealed class SynchronizationEngine
         progress?.Report(new SyncProgress("ERPNext", configuration.ErpNext.BaseUrl, "Sending",
             0, pending.Count, $"{pending.Count} queued event(s)"));
         var sentIndex = 0;
-        var itemsToProcess = pending;
-        if (configuration.UseFirstInLastOut)
-        {
-            var filtered = new List<QueuedAttendance>();
-            foreach (var group in pending
-                .GroupBy(x => (x.Attendance.EmployeeNumber,
-                    x.Attendance.Timestamp.ToString("yyyy-MM-dd")))
-                .OrderBy(x => x.Key.EmployeeNumber)
-                .ThenBy(x => x.Key.Item2))
-            {
-                var ordered = group.OrderBy(x => x.Attendance.Timestamp).ToArray();
-                if (ordered.Length == 1)
-                {
-                    filtered.Add(ordered[0]);
-                }
-                else
-                {
-                    filtered.Add(ordered[0]);
-                    for (var i = 1; i < ordered.Length - 1; i++)
-                        await _queue.MarkSubmittedAsync(ordered[i].Id, cancellationToken);
-                    filtered.Add(ordered[^1]);
-                }
-            }
-            itemsToProcess = filtered;
-        }
-
-        foreach (var item in itemsToProcess)
+        foreach (var item in pending)
         {
             sentIndex++;
             progress?.Report(new SyncProgress("ERPNext", item.Attendance.EmployeeNumber, "Sending",
@@ -136,7 +110,7 @@ public sealed class SynchronizationEngine
                     item.Attendance,
                     employee,
                     cancellationToken,
-                    GetLogType(configuration, pending, item));
+                    configuration.UseFirstInLastOut ? null : "IN");
                 if (result.Success)
                 {
                     await _queue.MarkSubmittedAsync(item.Id, cancellationToken);
@@ -187,25 +161,4 @@ public sealed class SynchronizationEngine
             || text.Contains("permission");
     }
 
-    private static string GetLogType(
-        AppConfiguration configuration,
-        IReadOnlyList<QueuedAttendance> pending,
-        QueuedAttendance item)
-    {
-        if (!configuration.UseFirstInLastOut)
-            return "IN";
-        var date = item.Attendance.Timestamp.ToString("yyyy-MM-dd");
-        var group = pending
-            .Where(x => x.Attendance.EmployeeNumber == item.Attendance.EmployeeNumber &&
-                        x.Attendance.Timestamp.ToString("yyyy-MM-dd") == date)
-            .OrderBy(x => x.Attendance.Timestamp)
-            .ToArray();
-        if (group.Length == 1)
-            return "IN";
-        return group[0].Id == item.Id
-            ? "IN"
-            : group[^1].Id == item.Id
-                ? "OUT"
-                : "IN";
-    }
 }
