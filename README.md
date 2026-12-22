@@ -114,6 +114,13 @@ The app then:
 - sends the fourth punch as `OUT`;
 - continues alternating on the same date.
 
+An overnight punch is assigned to the shift date, not its calendar date after midnight. A shift
+starts at the configured **Shift start hour** (default `06:00`). For example:
+
+- `21-Dec-2026 20:00` belongs to shift date `21-Dec-2026`
+- `22-Dec-2026 01:00` also belongs to shift date `21-Dec-2026`
+- `22-Dec-2026 08:00` belongs to the new shift date `22-Dec-2026`
+
 The setting is saved in the Schedule page and applies to all devices and employees.
 
 ## Ubuntu development and build

@@ -116,10 +116,21 @@ public sealed class ErpNextClient : IErpNextClient
         ErpNextConfiguration configuration,
         CancellationToken cancellationToken)
     {
+        var localTimestamp = FormatErpTime(attendance.Timestamp, configuration.TimeZoneId);
+        if (!DateTime.TryParse(localTimestamp, out var localDateTime))
+            return "IN";
+        var attendanceOffset = new DateTimeOffset(localDateTime,
+            TimeZoneInfo.FindSystemTimeZoneById(configuration.TimeZoneId)
+                .GetUtcOffset(localDateTime));
+        var shiftDate = PunchGrouping.GetShiftDate(attendanceOffset, configuration.ShiftStartHour);
+        var shiftStart = new DateTime(shiftDate.Year, shiftDate.Month, shiftDate.Day,
+            configuration.ShiftStartHour, 0, 0);
+        var shiftEnd = shiftStart.AddHours(24);
+
         var url = $"api/resource/Employee%20Checkin" +
             $"?fields=[\"time\",\"log_type\"]&filters=[[\"employee\",\"=\",\"{Uri.EscapeDataString(employeeName)}\"]," +
-            $"[\"time\",\"<=\",\"{Uri.EscapeDataString(FormatErpTime(attendance.Timestamp,
-                configuration.TimeZoneId)[..10] + "T23:59:59")}\"]]&order_by=time asc";
+            $"[\"time\",\">=\",\"{shiftStart:yyyy-MM-dd'T'HH:mm:ss}\"]," +
+            $"[\"time\",\"<\",\"{shiftEnd:yyyy-MM-dd'T'HH:mm:ss}\"]]&order_by=time asc";
         using var request = CreateRequest(configuration, HttpMethod.Get, url);
         using var response = await _httpClient.SendAsync(request, cancellationToken);
         if (!response.IsSuccessStatusCode)
@@ -131,11 +142,8 @@ public sealed class ErpNextClient : IErpNextClient
             return "IN";
         if (data.GetArrayLength() == 0)
             return "IN";
-        var last = data[data.GetArrayLength() - 1];
-        var lastLogType = last.TryGetProperty("log_type", out var logType)
-            ? logType.GetString()
-            : null;
-        return lastLogType?.Equals("IN", StringComparison.OrdinalIgnoreCase) == true ? "OUT" : "IN";
+        var existingCheckins = data.GetArrayLength();
+        return PunchGrouping.GetAlternatingLogType(existingCheckins);
     }
 
     private static string FormatErpTime(DateTimeOffset timestamp, string timeZoneId)

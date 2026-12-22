@@ -296,11 +296,11 @@ public sealed class CoreTests
     }
 
     [Theory]
-    [InlineData("", "IN")]
-    [InlineData("IN", "OUT")]
-    [InlineData("OUT", "IN")]
+    [InlineData(0, "IN")]
+    [InlineData(1, "OUT")]
+    [InlineData(2, "IN")]
     public async Task ERPNext_submission_alternates_daily_log_type(
-        string existingLogType,
+        int existingCheckinCount,
         string expectedLogType)
     {
         string? submittedJson = null;
@@ -314,9 +314,13 @@ public sealed class CoreTests
                         return new HttpResponseMessage(HttpStatusCode.OK)
                         {
                             Content = new StringContent(
-                                string.IsNullOrEmpty(existingLogType)
-                                    ? """{"data":[] }"""
-                                    : "{\"data\":[{\"log_type\":\"" + existingLogType + "\"}]}",
+                                "{\"data\":" +
+                                (existingCheckinCount == 0
+                                    ? "[]"
+                                    : existingCheckinCount == 1
+                                        ? "[{\"log_type\":\"IN\"}]"
+                                        : "[{\"log_type\":\"IN\"},{\"log_type\":\"OUT\"}]") +
+                                "}",
                                 Encoding.UTF8,
                                 "application/json")
                         };
@@ -350,5 +354,29 @@ public sealed class CoreTests
         Assert.True(result.Success);
         Assert.NotNull(submittedJson);
         Assert.Contains($"\"log_type\":\"{expectedLogType}\"", submittedJson);
+    }
+
+    [Theory]
+    [InlineData(2026, 12, 21, 20, 21)]
+    [InlineData(2026, 12, 22, 1, 21)]
+    [InlineData(2026, 12, 22, 8, 22)]
+    public void Overnight_punches_use_shift_date(
+        int year, int month, int day, int hour, int expectedDay)
+    {
+        var timestamp = new DateTimeOffset(year, month, day, hour, 0, 0, TimeSpan.FromHours(5));
+        var shiftDate = PunchGrouping.GetShiftDate(timestamp, 6);
+        Assert.Equal(expectedDay, shiftDate.Day);
+    }
+
+    [Theory]
+    [InlineData(0, "IN")]
+    [InlineData(1, "OUT")]
+    [InlineData(2, "IN")]
+    [InlineData(3, "OUT")]
+    public void Alternates_log_type_for_shift_checkin_count(
+        int existingCount,
+        string expected)
+    {
+        Assert.Equal(expected, PunchGrouping.GetAlternatingLogType(existingCount));
     }
 }

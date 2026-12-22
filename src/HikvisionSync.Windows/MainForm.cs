@@ -19,6 +19,13 @@ public sealed class MainForm : Form
     private readonly TextBox _longitude = new();
     private readonly TextBox _erpTimeZone = new() { Text = "Asia/Karachi" };
     private readonly TextBox _deviceTimeZone = new() { Text = "Asia/Karachi" };
+    private readonly NumericUpDown _shiftStartHour = new()
+    {
+        Minimum = 0,
+        Maximum = 23,
+        Value = 6,
+        Width = 80
+    };
     private readonly CheckBox _useIpGeolocation = new()
     {
         Text = "Get location automatically from public IP (ipinfo.io)",
@@ -140,7 +147,7 @@ public sealed class MainForm : Form
             Dock = DockStyle.Fill,
             ColumnCount = 2,
             Padding = new Padding(20),
-            RowCount = 10
+            RowCount = 11
         };
         panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35));
         panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 65));
@@ -193,16 +200,17 @@ public sealed class MainForm : Form
         AddField(panel, "Checkin Latitude", _latitude, 3);
         AddField(panel, "Checkin Longitude", _longitude, 4);
         AddField(panel, "ERPNext timezone", _erpTimeZone, 5);
-        panel.Controls.Add(_useIpGeolocation, 1, 6);
+        AddField(panel, "Shift start hour (0-23)", _shiftStartHour, 6);
+        panel.Controls.Add(_useIpGeolocation, 1, 7);
         var test = new Button { Text = "Test ERPNext connection", AutoSize = true };
         test.Click += async (_, _) => await TestErpAsync();
-        panel.Controls.Add(test, 1, 7);
+        panel.Controls.Add(test, 1, 8);
         var geoTest = new Button { Text = "Test Geolocation", AutoSize = true };
         geoTest.Click += async (_, _) => await TestGeolocationAsync();
-        panel.Controls.Add(geoTest, 1, 8);
+        panel.Controls.Add(geoTest, 1, 9);
         var save = new Button { Text = "Save configuration", AutoSize = true };
         save.Click += async (_, _) => await SaveConfigurationAsync();
-        panel.Controls.Add(save, 1, 9);
+        panel.Controls.Add(save, 1, 10);
         page.Controls.Add(panel);
         return page;
     }
@@ -541,6 +549,7 @@ public sealed class MainForm : Form
             decimal.TryParse(_longitude.Text, out var longitude) ? longitude : null;
         _configuration.ErpNext.UseAutomaticGeolocation = _useIpGeolocation.Checked;
         _configuration.ErpNext.TimeZoneId = _erpTimeZone.Text.Trim();
+        _configuration.ErpNext.ShiftStartHour = (int)_shiftStartHour.Value;
     }
 
     private void CopyConfiguration(AppConfiguration loaded)
@@ -560,6 +569,10 @@ public sealed class MainForm : Form
             System.Globalization.CultureInfo.InvariantCulture) ?? "";
         _useIpGeolocation.Checked = _configuration.ErpNext.UseAutomaticGeolocation;
         _erpTimeZone.Text = _configuration.ErpNext.TimeZoneId;
+        _shiftStartHour.Value = Math.Clamp(
+            _configuration.ErpNext.ShiftStartHour,
+            0,
+            23);
         _interval.Value = Math.Clamp(_configuration.SyncIntervalMinutes, 1, 1440);
         _useFirstInLastOut.Checked = _configuration.UseFirstInLastOut;
         _syncFrom.Value = _configuration.SyncFromDate?.Date

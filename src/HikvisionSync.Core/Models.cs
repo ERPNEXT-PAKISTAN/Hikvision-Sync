@@ -33,6 +33,7 @@ public sealed class ErpNextConfiguration
     public decimal? Longitude { get; set; }
     public bool UseAutomaticGeolocation { get; set; } = true;
     public string TimeZoneId { get; set; } = "Asia/Karachi";
+    public int ShiftStartHour { get; set; } = 6;
 }
 
 public sealed record AttendanceEvent(
