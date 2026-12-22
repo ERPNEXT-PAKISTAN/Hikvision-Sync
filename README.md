@@ -105,7 +105,7 @@ Configure the synchronization interval on the **Schedule** page. Employees do no
 mapping: the app looks up ERPNext Employee records where `attendance_device_id` matches the
 Hikvision employee number.
 
-On the **Schedule** page, enable **Alternate IN / OUT in punch order for each employee on the same date**.
+On the **Schedule** page, enable **Alternate IN / OUT by shift period, including punches after midnight**.
 The app then:
 
 - sends the first punch for an employee/date as `IN`;
@@ -120,6 +120,13 @@ starts at the configured **Shift start hour** (default `06:00`). For example:
 - `21-Dec-2026 20:00` belongs to shift date `21-Dec-2026`
 - `22-Dec-2026 01:00` also belongs to shift date `21-Dec-2026`
 - `22-Dec-2026 08:00` belongs to the new shift date `22-Dec-2026`
+
+For the next punch, ERPNext is queried for the current shift window. The last Employee Checkin
+determines the next log type:
+
+- Last `IN` → next punch is `OUT`
+- Last `OUT` → next punch is `IN`
+- No checkin in the shift window → first punch is `IN`
 
 The setting is saved in the Schedule page and applies to all devices and employees.
 

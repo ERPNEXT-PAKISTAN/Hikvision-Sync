@@ -319,7 +319,7 @@ public sealed class CoreTests
                                     ? "[]"
                                     : existingCheckinCount == 1
                                         ? "[{\"log_type\":\"IN\"}]"
-                                        : "[{\"log_type\":\"IN\"},{\"log_type\":\"OUT\"}]") +
+                                        : "[{\"log_type\":\"OUT\"}]") +
                                 "}",
                                 Encoding.UTF8,
                                 "application/json")

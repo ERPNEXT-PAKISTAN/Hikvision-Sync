@@ -34,7 +34,7 @@ public sealed class MainForm : Form
     };
     private readonly CheckBox _useFirstInLastOut = new()
     {
-        Text = "Alternate IN / OUT in punch order for each employee on the same date",
+        Text = "Alternate IN / OUT by shift period, including punches after midnight",
         Checked = true,
         AutoSize = true
     };

@@ -130,7 +130,7 @@ public sealed class ErpNextClient : IErpNextClient
         var url = $"api/resource/Employee%20Checkin" +
             $"?fields=[\"time\",\"log_type\"]&filters=[[\"employee\",\"=\",\"{Uri.EscapeDataString(employeeName)}\"]," +
             $"[\"time\",\">=\",\"{shiftStart:yyyy-MM-dd'T'HH:mm:ss}\"]," +
-            $"[\"time\",\"<\",\"{shiftEnd:yyyy-MM-dd'T'HH:mm:ss}\"]]&order_by=time asc";
+            $"[\"time\",\"<\",\"{shiftEnd:yyyy-MM-dd'T'HH:mm:ss}\"]]&order_by=time desc&limit_page_length=1";
         using var request = CreateRequest(configuration, HttpMethod.Get, url);
         using var response = await _httpClient.SendAsync(request, cancellationToken);
         if (!response.IsSuccessStatusCode)
@@ -142,8 +142,15 @@ public sealed class ErpNextClient : IErpNextClient
             return "IN";
         if (data.GetArrayLength() == 0)
             return "IN";
-        var existingCheckins = data.GetArrayLength();
-        return PunchGrouping.GetAlternatingLogType(existingCheckins);
+        var last = data[0];
+        var lastLogType = last.TryGetProperty("log_type", out var logType)
+            ? logType.GetString()
+            : null;
+        return lastLogType?.Equals("IN", StringComparison.OrdinalIgnoreCase) == true
+            ? "OUT"
+            : lastLogType?.Equals("OUT", StringComparison.OrdinalIgnoreCase) == true
+                ? "IN"
+                : PunchGrouping.GetAlternatingLogType(data.GetArrayLength());
     }
 
     private static string FormatErpTime(DateTimeOffset timestamp, string timeZoneId)
