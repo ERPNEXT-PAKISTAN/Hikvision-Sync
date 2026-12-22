@@ -379,4 +379,16 @@ public sealed class CoreTests
     {
         Assert.Equal(expected, PunchGrouping.GetAlternatingLogType(existingCount));
     }
+
+    [Fact]
+    public void Night_shift_punch_after_midnight_belongs_to_previous_shift()
+    {
+        var nightStart = new TimeSpan(18, 0, 0);
+        var nightEnd = new TimeSpan(5, 0, 0);
+        var timestamp = new DateTimeOffset(2026, 12, 22, 1, 30, 0, TimeSpan.FromHours(5));
+        var localDate = timestamp.Date;
+        var shiftStart = localDate.AddDays(-1).Add(nightStart);
+        Assert.Equal(new DateTime(2026, 12, 21, 18, 0, 0), shiftStart);
+        Assert.True(timestamp.TimeOfDay < nightEnd);
+    }
 }

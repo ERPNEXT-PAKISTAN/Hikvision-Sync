@@ -49,6 +49,98 @@ public sealed class ErpNextClient : IErpNextClient
         return employee.TryGetProperty("name", out var name) ? name.GetString() : null;
     }
 
+    public async Task<EmployeeShiftInfo?> GetEmployeeShiftAsync(
+        ErpNextConfiguration configuration,
+        string employeeName,
+        DateTimeOffset attendanceTime,
+        CancellationToken cancellationToken)
+    {
+        if (!configuration.UseErpNextShiftAssignments)
+            return null;
+
+        var attendanceDate = FormatErpTime(attendanceTime, configuration.TimeZoneId)[..10];
+        var filters = "[[\"employee\",\"=\",\"" + Uri.EscapeDataString(employeeName) + "\"]," +
+            "[\"start_date\",\"<=\",\"" + attendanceDate + "\"]," +
+            "[\"status\",\"=\",\"Active\"]]";
+        var url = "api/resource/Shift%20Assignment" +
+            "?fields=[\"name\",\"shift_type\",\"start_date\",\"end_date\"]" +
+            "&filters=" + Uri.EscapeDataString(filters) +
+            "&limit_page_length=100&order_by=start_date desc";
+        using var request = CreateRequest(configuration, HttpMethod.Get, url);
+        using var response = await _httpClient.SendAsync(request, cancellationToken);
+        if (!response.IsSuccessStatusCode)
+            return null;
+
+        var json = await response.Content.ReadAsStringAsync(cancellationToken);
+        using var document = JsonDocument.Parse(json);
+        if (!document.RootElement.TryGetProperty("data", out var data) ||
+            data.ValueKind != JsonValueKind.Array)
+            return null;
+
+        foreach (var assignment in data.EnumerateArray())
+        {
+            if (assignment.TryGetProperty("end_date", out var endDateElement) &&
+                endDateElement.ValueKind == JsonValueKind.String)
+            {
+                var assignmentEndText = endDateElement.GetString();
+                if (!string.IsNullOrWhiteSpace(assignmentEndText) &&
+                    DateTime.TryParse(assignmentEndText, out var endDate) &&
+                    DateTime.Parse(attendanceDate).Date > endDate.Date)
+                    continue;
+            }
+
+            if (!assignment.TryGetProperty("shift_type", out var shiftElement))
+                continue;
+            var shiftName = shiftElement.GetString();
+            if (string.IsNullOrWhiteSpace(shiftName))
+                continue;
+
+            var escapedName = Uri.EscapeDataString(shiftName);
+            var shiftUrl = "api/resource/Shift%20Type/" + escapedName +
+                "?fields=[\"name\",\"start_time\",\"end_time\"]";
+            using var shiftRequest = CreateRequest(configuration, HttpMethod.Get, shiftUrl);
+            using var shiftResponse = await _httpClient.SendAsync(shiftRequest, cancellationToken);
+            if (!shiftResponse.IsSuccessStatusCode)
+                continue;
+            var shiftJson = await shiftResponse.Content.ReadAsStringAsync(cancellationToken);
+            using var shiftDocument = JsonDocument.Parse(shiftJson);
+            if (!shiftDocument.RootElement.TryGetProperty("data", out var shiftData))
+                continue;
+
+            var startText = shiftData.TryGetProperty("start_time", out var startElement)
+                ? startElement.GetString()
+                : null;
+            var endText = shiftData.TryGetProperty("end_time", out var endElement)
+                ? endElement.GetString()
+                : null;
+            if (!TryParseTimeSpan(startText, out var startTime) ||
+                !TryParseTimeSpan(endText, out var endTime))
+                continue;
+
+            return new EmployeeShiftInfo(
+                shiftName,
+                startTime,
+                endTime,
+                endTime <= startTime);
+        }
+        return null;
+    }
+
+    private static bool TryParseTimeSpan(string? value, out TimeSpan time)
+    {
+        time = default;
+        if (string.IsNullOrWhiteSpace(value))
+            return false;
+        if (TimeSpan.TryParse(value, out time))
+            return true;
+        var parts = value.Split(':');
+        return parts.Length >= 2 &&
+            int.TryParse(parts[0], out var hours) &&
+            int.TryParse(parts[1], out var minutes) &&
+            hours >= 0 && hours <= 23 && minutes >= 0 && minutes <= 59 &&
+            (time = new TimeSpan(hours, minutes, 0)) != default;
+    }
+
     public async Task<ErpNextSubmissionResult> SubmitEmployeeCheckinAsync(
         ErpNextConfiguration configuration,
         AttendanceEvent attendance,
@@ -122,10 +214,45 @@ public sealed class ErpNextClient : IErpNextClient
         var attendanceOffset = new DateTimeOffset(localDateTime,
             TimeZoneInfo.FindSystemTimeZoneById(configuration.TimeZoneId)
                 .GetUtcOffset(localDateTime));
-        var shiftDate = PunchGrouping.GetShiftDate(attendanceOffset, configuration.ShiftStartHour);
-        var shiftStart = new DateTime(shiftDate.Year, shiftDate.Month, shiftDate.Day,
-            configuration.ShiftStartHour, 0, 0);
-        var shiftEnd = shiftStart.AddHours(24);
+        DateTime shiftStart;
+        DateTime shiftEnd;
+
+        var employeeShift = await GetEmployeeShiftAsync(
+            configuration,
+            employeeName,
+            attendanceOffset,
+            cancellationToken);
+        if (employeeShift is not null)
+        {
+            var localDate = attendanceOffset.Date;
+            if (employeeShift.IsNightShift)
+            {
+                var shiftStartDate = localDate;
+                if (localDateTime.TimeOfDay < employeeShift.StartTime)
+                    shiftStartDate = localDate.AddDays(-1);
+                shiftStart = shiftStartDate.Add(employeeShift.StartTime);
+                shiftEnd = shiftStartDate.Add(employeeShift.EndTime).AddDays(1);
+            }
+            else
+            {
+                shiftStart = localDate.Add(employeeShift.StartTime);
+                shiftEnd = localDate.Add(employeeShift.EndTime);
+                if (shiftEnd <= shiftStart)
+                    shiftEnd = shiftEnd.AddDays(1);
+            }
+        }
+        else
+        {
+            var fallbackStart = configuration.FallbackShiftStartTime;
+            var fallbackEnd = configuration.FallbackShiftEndTime;
+            var shiftDate = PunchGrouping.GetShiftDate(attendanceOffset, (int)fallbackStart.TotalHours);
+            shiftStart = new DateTime(shiftDate.Year, shiftDate.Month, shiftDate.Day)
+                .Add(fallbackStart);
+            shiftEnd = new DateTime(shiftDate.Year, shiftDate.Month, shiftDate.Day)
+                .Add(fallbackEnd);
+            if (shiftEnd <= shiftStart)
+                shiftEnd = shiftEnd.AddDays(1);
+        }
 
         var url = $"api/resource/Employee%20Checkin" +
             $"?fields=[\"time\",\"log_type\"]&filters=[[\"employee\",\"=\",\"{Uri.EscapeDataString(employeeName)}\"]," +

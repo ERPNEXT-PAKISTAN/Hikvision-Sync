@@ -34,6 +34,9 @@ public sealed class ErpNextConfiguration
     public bool UseAutomaticGeolocation { get; set; } = true;
     public string TimeZoneId { get; set; } = "Asia/Karachi";
     public int ShiftStartHour { get; set; } = 6;
+    public bool UseErpNextShiftAssignments { get; set; } = true;
+    public TimeSpan FallbackShiftStartTime { get; set; } = new(6, 0, 0);
+    public TimeSpan FallbackShiftEndTime { get; set; } = new(18, 0, 0);
 }
 
 public sealed record AttendanceEvent(
@@ -51,3 +54,9 @@ public sealed record SyncProgress(
     int Current,
     int Total,
     string? Detail = null);
+
+public sealed record EmployeeShiftInfo(
+    string ShiftName,
+    TimeSpan StartTime,
+    TimeSpan EndTime,
+    bool IsNightShift);

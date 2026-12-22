@@ -19,6 +19,11 @@ public interface IErpNextClient
         ErpNextConfiguration configuration,
         string attendanceDeviceId,
         CancellationToken cancellationToken);
+    Task<EmployeeShiftInfo?> GetEmployeeShiftAsync(
+        ErpNextConfiguration configuration,
+        string employeeName,
+        DateTimeOffset attendanceTime,
+        CancellationToken cancellationToken);
     Task<ErpNextSubmissionResult> SubmitEmployeeCheckinAsync(
         ErpNextConfiguration configuration,
         AttendanceEvent attendance,

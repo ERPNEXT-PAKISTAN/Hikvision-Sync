@@ -121,6 +121,11 @@ starts at the configured **Shift start hour** (default `06:00`). For example:
 - `22-Dec-2026 01:00` also belongs to shift date `21-Dec-2026`
 - `22-Dec-2026 08:00` belongs to the new shift date `22-Dec-2026`
 
+ERPNext Shift Assignment and Shift Type are the preferred source for start/end times. Configure
+fallback shift start and end values on the **Schedule** page for employees or sites without an
+ERPNext shift assignment. Night shifts are automatically kept on the previous shift date when a
+punch occurs after midnight.
+
 For the next punch, ERPNext is queried for the current shift window. The last Employee Checkin
 determines the next log type:
 
