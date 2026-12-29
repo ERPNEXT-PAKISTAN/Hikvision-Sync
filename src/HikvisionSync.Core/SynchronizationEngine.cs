@@ -48,7 +48,18 @@ public sealed class SynchronizationEngine
                 progress?.Report(new SyncProgress("Hikvision", device.Host, "Received",
                     events.Count, events.Count, $"{events.Count} attendance event(s) received"));
                 foreach (var attendance in events)
-                    queued += await _queue.EnqueueAsync(attendance, cancellationToken) > 0 ? 1 : 0;
+                {
+                    var picture = configuration.CaptureEventPictures
+                        ? await _hikvision.GetEventPictureAsync(
+                            device,
+                            attendance,
+                            cancellationToken)
+                        : null;
+                    var enriched = picture is null
+                        ? attendance
+                        : attendance with { PictureData = picture };
+                    queued += await _queue.EnqueueAsync(enriched, cancellationToken) > 0 ? 1 : 0;
+                }
                 if (from is null && events.Count > 0)
                 {
                     var latest = events.Max(x => x.Timestamp);

@@ -41,9 +41,45 @@ public static class AttendanceParser
             var destination = TimeZoneInfo.ConvertTime(utc, destinationTimeZone);
 
             var key = $"{employee}|{destination:yyyy-MM-dd'T'HH:mm:ss}|{deviceId}";
-            results.Add(new AttendanceEvent(deviceId, employee, destination, key));
+            var pictureUrl = GetFirstString(item,
+                "pictureURL", "pictureUrl", "picUrl", "capturePictureURL");
+            var pictureData = GetFirstBytes(item,
+                "pictureData", "picData", "imageData", "picture");
+            results.Add(new AttendanceEvent(
+                deviceId,
+                employee,
+                destination,
+                key,
+                pictureUrl,
+                pictureData));
         }
         return results;
+    }
+
+    private static string? GetFirstString(JsonElement item, params string[] names)
+    {
+        foreach (var name in names)
+        {
+            if (item.TryGetProperty(name, out var value) &&
+                value.ValueKind == JsonValueKind.String)
+                return value.GetString();
+        }
+        return null;
+    }
+
+    private static byte[]? GetFirstBytes(JsonElement item, params string[] names)
+    {
+        foreach (var name in names)
+        {
+            if (!item.TryGetProperty(name, out var value))
+                continue;
+            if (value.ValueKind == JsonValueKind.String)
+            {
+                try { return Convert.FromBase64String(value.GetString() ?? ""); }
+                catch (FormatException) { }
+            }
+        }
+        return null;
     }
 
     public static bool TryParseDeviceTime(string value, out DateTime dateTime) =>

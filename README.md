@@ -126,6 +126,17 @@ fallback shift start and end values on the **Schedule** page for employees or si
 ERPNext shift assignment. Night shifts are automatically kept on the previous shift date when a
 punch occurs after midnight.
 
+### Hikvision event pictures
+
+Enable **Capture and attach the Hikvision event picture** on the **Schedule** page. For Hikvision
+events that provide a picture URL or embedded picture data, the app downloads the image and stores
+it in the SQLite queue. After ERPNext creates or finds the matching Employee Checkin, the image is
+uploaded as a standard ERPNext File attached to that checkin.
+
+If ERPNext or the network is unavailable, the queued image remains in SQLite and is attached on a
+later successful retry. If the Hikvision model or event payload does not provide a picture, the
+attendance record can still synchronize without an image.
+
 For the next punch, ERPNext is queried for the current shift window. The last Employee Checkin
 determines the next log type:
 

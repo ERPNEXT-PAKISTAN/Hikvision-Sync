@@ -160,7 +160,23 @@ public sealed class ErpNextClient : IErpNextClient
             using var duplicateDocument = JsonDocument.Parse(duplicateJson);
             if (duplicateDocument.RootElement.TryGetProperty("data", out var data) &&
                 data.ValueKind == JsonValueKind.Array && data.GetArrayLength() > 0)
-                return new ErpNextSubmissionResult(true, true, null);
+            {
+                var checkinName = data[0].TryGetProperty("name", out var nameElement)
+                    ? nameElement.GetString()
+                    : null;
+                var attachmentResult = await AttachPictureAsync(
+                    configuration,
+                    checkinName,
+                    attendance,
+                    cancellationToken);
+                if (!attachmentResult)
+                    return new ErpNextSubmissionResult(
+                        false,
+                        true,
+                        "Employee Checkin exists but picture attachment failed",
+                        checkinName);
+                return new ErpNextSubmissionResult(true, true, null, checkinName);
+            }
         }
 
         var payload = new
@@ -177,7 +193,31 @@ public sealed class ErpNextClient : IErpNextClient
         using var response = await _httpClient.SendAsync(request, cancellationToken);
         var body = await response.Content.ReadAsStringAsync(cancellationToken);
         if (response.IsSuccessStatusCode)
-            return new ErpNextSubmissionResult(true, false, null);
+        {
+            string? checkinName = null;
+            try
+            {
+                using var createdDocument = JsonDocument.Parse(body);
+                if (createdDocument.RootElement.TryGetProperty("data", out var createdData) &&
+                    createdData.TryGetProperty("name", out var createdName))
+                    checkinName = createdName.GetString();
+            }
+            catch (JsonException)
+            {
+            }
+            var attachmentResult = await AttachPictureAsync(
+                configuration,
+                checkinName,
+                attendance,
+                cancellationToken);
+            if (!attachmentResult)
+                return new ErpNextSubmissionResult(
+                    false,
+                    false,
+                    "Employee Checkin was created but picture attachment failed",
+                    checkinName);
+            return new ErpNextSubmissionResult(true, false, null, checkinName);
+        }
         if ((int)response.StatusCode == 409 || body.Contains("duplicate", StringComparison.OrdinalIgnoreCase))
             return new ErpNextSubmissionResult(true, true, null);
         var detail = "ERPNext validation or submission failed";
@@ -200,6 +240,42 @@ public sealed class ErpNextClient : IErpNextClient
         }
         return new ErpNextSubmissionResult(false, false,
             $"HTTP {(int)response.StatusCode}: {detail}");
+    }
+
+    private async Task<bool> AttachPictureAsync(
+        ErpNextConfiguration configuration,
+        string? checkinName,
+        AttendanceEvent attendance,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(checkinName) ||
+            attendance.PictureData is not { Length: > 0 })
+            return true;
+
+        using var multipart = new MultipartFormDataContent();
+        multipart.Add(new StringContent("Employee Checkin"), "doctype");
+        multipart.Add(new StringContent(checkinName), "docname");
+        multipart.Add(new StringContent("0"), "is_private");
+        multipart.Add(new StringContent("0"), "is_ignored");
+
+        var fileName = $"hikvision-{attendance.Timestamp:yyyyMMdd-HHmmss}.jpg";
+        var fileContent = new ByteArrayContent(attendance.PictureData);
+        fileContent.Headers.ContentType =
+            new System.Net.Http.Headers.MediaTypeHeaderValue("image/jpeg");
+        multipart.Add(fileContent, "file", fileName);
+
+        var baseUrl = configuration.BaseUrl.TrimEnd('/');
+        using var request = new HttpRequestMessage(
+            HttpMethod.Post,
+            $"{baseUrl}/api/method/upload_file")
+        {
+            Content = multipart
+        };
+        request.Headers.Authorization = new AuthenticationHeaderValue(
+            "token",
+            $"{configuration.ApiKey}:{configuration.ApiSecret}");
+        using var response = await _httpClient.SendAsync(request, cancellationToken);
+        return response.IsSuccessStatusCode;
     }
 
     private async Task<string> GetLogTypeAsync(

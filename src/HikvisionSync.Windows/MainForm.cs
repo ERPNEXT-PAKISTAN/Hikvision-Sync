@@ -38,6 +38,12 @@ public sealed class MainForm : Form
         Checked = true,
         AutoSize = true
     };
+    private readonly CheckBox _captureEventPictures = new()
+    {
+        Text = "Capture and attach the Hikvision event picture",
+        Checked = true,
+        AutoSize = true
+    };
     private readonly CheckBox _useErpNextShifts = new()
     {
         Text = "Use ERPNext Shift Assignment and Shift Type",
@@ -235,7 +241,7 @@ public sealed class MainForm : Form
     private TabPage BuildSchedulePage()
     {
         var page = new TabPage("Schedule");
-        var panel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Padding = new Padding(20), RowCount = 12 };
+        var panel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Padding = new Padding(20), RowCount = 13 };
         panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35));
         panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 65));
         panel.Controls.Add(new Label { Text = "Sync interval (minutes)", AutoSize = true }, 0, 0);
@@ -250,12 +256,13 @@ public sealed class MainForm : Form
         backfill.Click += async (_, _) => await SyncRangeAsync();
         panel.Controls.Add(backfill, 1, 4);
         panel.Controls.Add(_useFirstInLastOut, 1, 5);
-        panel.Controls.Add(_useErpNextShifts, 1, 6);
-        panel.Controls.Add(new Label { Text = "Fallback shift start", AutoSize = true }, 0, 7);
-        panel.Controls.Add(_fallbackShiftStart, 1, 7);
-        panel.Controls.Add(new Label { Text = "Fallback shift end", AutoSize = true }, 0, 8);
-        panel.Controls.Add(_fallbackShiftEnd, 1, 8);
-        AddField(panel, "Legacy shift start hour (0-23)", _shiftStartHour, 9);
+        panel.Controls.Add(_captureEventPictures, 1, 6);
+        panel.Controls.Add(_useErpNextShifts, 1, 7);
+        panel.Controls.Add(new Label { Text = "Fallback shift start", AutoSize = true }, 0, 8);
+        panel.Controls.Add(_fallbackShiftStart, 1, 8);
+        panel.Controls.Add(new Label { Text = "Fallback shift end", AutoSize = true }, 0, 9);
+        panel.Controls.Add(_fallbackShiftEnd, 1, 9);
+        AddField(panel, "Legacy shift start hour (0-23)", _shiftStartHour, 10);
         var save = new Button { Text = "Apply", AutoSize = true };
         save.Click += (_, _) =>
         {
@@ -264,6 +271,7 @@ public sealed class MainForm : Form
             _configuration.SyncFromDate = _syncFrom.Value.Date;
             _configuration.SyncToDate = _syncTo.Value.Date.AddDays(1).AddTicks(-1);
             _configuration.UseFirstInLastOut = _useFirstInLastOut.Checked;
+            _configuration.CaptureEventPictures = _captureEventPictures.Checked;
             _configuration.ErpNext.UseErpNextShiftAssignments = _useErpNextShifts.Checked;
             _configuration.ErpNext.FallbackShiftStartTime =
                 _fallbackShiftStart.Value.TimeOfDay;
@@ -273,7 +281,7 @@ public sealed class MainForm : Form
             SetStatus("Startup and schedule settings applied successfully.", StatusKind.Success);
             _ = SaveConfigurationAsync(false);
         };
-        panel.Controls.Add(save, 1, 10);
+        panel.Controls.Add(save, 1, 11);
         page.Controls.Add(panel);
         return page;
     }
@@ -481,6 +489,7 @@ public sealed class MainForm : Form
             ReadErpIntoConfiguration();
             _configuration.SyncIntervalMinutes = (int)_interval.Value;
             _configuration.UseFirstInLastOut = _useFirstInLastOut.Checked;
+            _configuration.CaptureEventPictures = _captureEventPictures.Checked;
             await _configurationStore.SaveAsync(_configuration, CancellationToken.None);
             RefreshDeviceList();
             RebuildEngine();
@@ -613,6 +622,7 @@ public sealed class MainForm : Form
             _configuration.ErpNext.FallbackShiftEndTime);
         _interval.Value = Math.Clamp(_configuration.SyncIntervalMinutes, 1, 1440);
         _useFirstInLastOut.Checked = _configuration.UseFirstInLastOut;
+        _captureEventPictures.Checked = _configuration.CaptureEventPictures;
         _syncFrom.Value = _configuration.SyncFromDate?.Date
             ?? DateTime.Today.AddDays(-7);
         _syncTo.Value = _configuration.SyncToDate?.Date

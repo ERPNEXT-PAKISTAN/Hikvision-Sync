@@ -10,6 +10,10 @@ public interface IHikvisionClient
         DateTimeOffset start,
         DateTimeOffset end,
         CancellationToken cancellationToken);
+    Task<byte[]?> GetEventPictureAsync(
+        DeviceConfiguration device,
+        AttendanceEvent attendance,
+        CancellationToken cancellationToken);
 }
 
 public interface IErpNextClient
@@ -62,6 +66,10 @@ public interface IWindowsStartup
 
 public sealed record DeviceInfo(string Model, string SerialNumber, string Firmware);
 public sealed record QueuedAttendance(long Id, AttendanceEvent Attendance, int AttemptCount);
-public sealed record ErpNextSubmissionResult(bool Success, bool AlreadyExists, string? Error);
+public sealed record ErpNextSubmissionResult(
+    bool Success,
+    bool AlreadyExists,
+    string? Error,
+    string? CheckinName = null);
 public sealed record QueueFailure(long Id, string EmployeeNumber, string TimestampUtc,
     string DeviceId, int AttemptCount, string Status, string? Error);

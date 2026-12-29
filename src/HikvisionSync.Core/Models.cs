@@ -11,6 +11,7 @@ public sealed class AppConfiguration
     public DateTime? SyncFromDate { get; set; }
     public DateTime? SyncToDate { get; set; }
     public bool UseFirstInLastOut { get; set; } = true;
+    public bool CaptureEventPictures { get; set; } = true;
 }
 
 public sealed class DeviceConfiguration
@@ -43,7 +44,9 @@ public sealed record AttendanceEvent(
     string DeviceId,
     string EmployeeNumber,
     DateTimeOffset Timestamp,
-    string SourceRecordKey);
+    string SourceRecordKey,
+    string? PictureUrl = null,
+    byte[]? PictureData = null);
 
 public sealed record SyncResult(int Retrieved, int Queued, int Submitted, int Failed);
 

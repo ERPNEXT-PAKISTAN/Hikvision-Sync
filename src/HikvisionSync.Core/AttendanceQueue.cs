@@ -43,6 +43,8 @@ public sealed class AttendanceQueue : IAttendanceQueue
                 CREATE INDEX IF NOT EXISTS idx_attendance_queue_status ON attendance_queue(status, id);
                 """;
             await command.ExecuteNonQueryAsync(cancellationToken);
+            await EnsureColumnAsync(connection, "attendance_queue", "picture_url", "TEXT");
+            await EnsureColumnAsync(connection, "attendance_queue", "picture_data", "BLOB");
         }
         finally { _gate.Release(); }
     }
@@ -57,8 +59,10 @@ public sealed class AttendanceQueue : IAttendanceQueue
             var command = connection.CreateCommand();
             command.CommandText = """
                 INSERT OR IGNORE INTO attendance_queue
-                (device_id, employee_number, timestamp_utc, source_key, status, created_at, updated_at)
-                VALUES ($device, $employee, $timestamp, $key, 'pending', $now, $now);
+                (device_id, employee_number, timestamp_utc, source_key, picture_url, picture_data,
+                 status, created_at, updated_at)
+                VALUES ($device, $employee, $timestamp, $key, $picture_url, $picture_data,
+                 'pending', $now, $now);
                 SELECT id FROM attendance_queue WHERE source_key = $key;
                 """;
             var now = DateTime.UtcNow.ToString("O");
@@ -66,6 +70,10 @@ public sealed class AttendanceQueue : IAttendanceQueue
             command.Parameters.AddWithValue("$employee", attendance.EmployeeNumber);
             command.Parameters.AddWithValue("$timestamp", attendance.Timestamp.UtcDateTime.ToString("O"));
             command.Parameters.AddWithValue("$key", attendance.SourceRecordKey);
+            command.Parameters.AddWithValue("$picture_url",
+                attendance.PictureUrl is null ? DBNull.Value : attendance.PictureUrl);
+            command.Parameters.AddWithValue("$picture_data",
+                attendance.PictureData is null ? DBNull.Value : attendance.PictureData);
             command.Parameters.AddWithValue("$now", now);
             return Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken));
         }
@@ -78,7 +86,8 @@ public sealed class AttendanceQueue : IAttendanceQueue
         await connection.OpenAsync(cancellationToken);
         var command = connection.CreateCommand();
         command.CommandText = """
-            SELECT id, device_id, employee_number, timestamp_utc, source_key, attempt_count
+            SELECT id, device_id, employee_number, timestamp_utc, source_key, attempt_count,
+                   picture_url, picture_data
             FROM attendance_queue
             WHERE status IN ('pending','failed')
               AND (status='pending' OR attempt_count < 10)
@@ -94,7 +103,9 @@ public sealed class AttendanceQueue : IAttendanceQueue
                 reader.GetString(1),
                 reader.GetString(2),
                 DateTimeOffset.Parse(reader.GetString(3), null, System.Globalization.DateTimeStyles.RoundtripKind),
-                reader.GetString(4));
+                reader.GetString(4),
+                reader.IsDBNull(6) ? null : reader.GetString(6),
+                reader.IsDBNull(7) ? null : (byte[])reader.GetValue(7));
             result.Add(new QueuedAttendance(id, attendance, reader.GetInt32(5)));
         }
         return result;
@@ -220,6 +231,33 @@ public sealed class AttendanceQueue : IAttendanceQueue
                 reader.GetString(6)));
         }
         return failures;
+    }
+
+    private static async Task EnsureColumnAsync(
+        SqliteConnection connection,
+        string tableName,
+        string columnName,
+        string columnType)
+    {
+        var pragma = connection.CreateCommand();
+        pragma.CommandText = $"PRAGMA table_info({tableName})";
+        await using var reader = await pragma.ExecuteReaderAsync();
+        var found = false;
+        while (await reader.ReadAsync())
+        {
+            if (reader.GetString(1).Equals(columnName, StringComparison.OrdinalIgnoreCase))
+            {
+                found = true;
+                break;
+            }
+        }
+        if (!found)
+        {
+            await reader.CloseAsync();
+            var alter = connection.CreateCommand();
+            alter.CommandText = $"ALTER TABLE {tableName} ADD COLUMN {columnName} {columnType}";
+            await alter.ExecuteNonQueryAsync();
+        }
     }
 
     private async Task UpdateAsync(long queueId, string status, string? error, CancellationToken cancellationToken)

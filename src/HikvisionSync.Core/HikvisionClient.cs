@@ -81,6 +81,27 @@ public sealed class HikvisionClient : IHikvisionClient
         return all;
     }
 
+    public async Task<byte[]?> GetEventPictureAsync(
+        DeviceConfiguration device,
+        AttendanceEvent attendance,
+        CancellationToken cancellationToken)
+    {
+        if (attendance.PictureData is { Length: > 0 })
+            return attendance.PictureData;
+        if (string.IsNullOrWhiteSpace(attendance.PictureUrl))
+            return null;
+
+        using var http = CreateClient(device);
+        var url = attendance.PictureUrl;
+        if (url.StartsWith("/"))
+            url = $"{GetScheme(device.Host)}://{NormalizeHost(device.Host)}{url}";
+        using var response = await http.GetAsync(url, cancellationToken);
+        if (!response.IsSuccessStatusCode)
+            return null;
+        var bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken);
+        return bytes.Length > 0 ? bytes : null;
+    }
+
     private HttpClient CreateClient(DeviceConfiguration device)
     {
         var handler = new DigestAuthenticationHandler(device.Username, device.Password)
