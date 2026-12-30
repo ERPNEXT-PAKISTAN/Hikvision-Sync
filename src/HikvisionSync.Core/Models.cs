@@ -75,3 +75,5 @@ public sealed record AttendanceRecordStatus(
     bool AttachmentSent,
     string? ERPNextCheckinName,
     string? Error);
+
+public sealed record AttachmentUploadResult(bool Success, string? Error);

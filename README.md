@@ -145,6 +145,9 @@ The Status page lists every attendance event with:
 - ERPNext name — the created or existing Employee Checkin
 - State and issue — queue status or the exact failure reason
 
+The app verifies ERPNext attachment status after upload by checking ERPNext File records attached
+to the Employee Checkin. **Image sent** is shown only after ERPNext confirms the attachment exists.
+
 For the next punch, ERPNext is queried for the current shift window. The last Employee Checkin
 determines the next log type:
 

@@ -129,10 +129,20 @@ public sealed class CoreTests
         var handler = new StubHttpMessageHandler(async (request, _) =>
         {
             if (request.Method == HttpMethod.Get)
+            {
+                if (request.RequestUri!.AbsolutePath.EndsWith("/api/resource/File"))
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent(
+                            """{"data":[{"name":"FILE-1","file_name":"hikvision.jpg","file_url":"/files/hikvision.jpg"}]}""",
+                            Encoding.UTF8,
+                            "application/json")
+                    };
                 return new HttpResponseMessage(HttpStatusCode.OK)
                 {
                     Content = new StringContent("""{"data":[]}""", Encoding.UTF8, "application/json")
                 };
+            }
             submittedJson = await request.Content!.ReadAsStringAsync();
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
@@ -264,10 +274,20 @@ public sealed class CoreTests
         var handler = new StubHttpMessageHandler(async (request, _) =>
         {
             if (request.Method == HttpMethod.Get)
+            {
+                if (request.RequestUri!.AbsolutePath.EndsWith("/api/resource/File"))
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent(
+                            """{"data":[{"name":"FILE-1","file_name":"hikvision.jpg","file_url":"/files/hikvision.jpg"}]}""",
+                            Encoding.UTF8,
+                            "application/json")
+                    };
                 return new HttpResponseMessage(HttpStatusCode.OK)
                 {
                     Content = new StringContent("""{"data":[]}""", Encoding.UTF8, "application/json")
                 };
+            }
             submittedJson = await request.Content!.ReadAsStringAsync();
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
@@ -302,10 +322,20 @@ public sealed class CoreTests
         var handler = new StubHttpMessageHandler(async (request, _) =>
         {
             if (request.Method == HttpMethod.Get)
+            {
+                if (request.RequestUri!.AbsolutePath.EndsWith("/api/resource/File"))
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent(
+                            """{"data":[{"name":"FILE-1","file_name":"hikvision.jpg","file_url":"/files/hikvision.jpg"}]}""",
+                            Encoding.UTF8,
+                            "application/json")
+                    };
                 return new HttpResponseMessage(HttpStatusCode.OK)
                 {
                     Content = new StringContent("""{"data":[]}""", Encoding.UTF8, "application/json")
                 };
+            }
             if (request.RequestUri!.AbsolutePath.EndsWith("/upload_file"))
             {
                 uploadCalled = true;
@@ -435,7 +465,7 @@ public sealed class CoreTests
             {
                 if (request.RequestUri!.Query.Contains("filters"))
                 {
-                    if (request.RequestUri.Query.Contains("fields"))
+                    if (request.RequestUri.Query.Contains("log_type"))
                         return new HttpResponseMessage(HttpStatusCode.OK)
                         {
                             Content = new StringContent(
