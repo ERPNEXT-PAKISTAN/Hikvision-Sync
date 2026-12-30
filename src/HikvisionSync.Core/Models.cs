@@ -63,3 +63,15 @@ public sealed record EmployeeShiftInfo(
     TimeSpan StartTime,
     TimeSpan EndTime,
     bool IsNightShift);
+
+public sealed record AttendanceRecordStatus(
+    long Id,
+    string EmployeeNumber,
+    string TimestampUtc,
+    string DeviceId,
+    string QueueStatus,
+    bool PictureReceived,
+    bool CheckinSent,
+    bool AttachmentSent,
+    string? ERPNextCheckinName,
+    string? Error);

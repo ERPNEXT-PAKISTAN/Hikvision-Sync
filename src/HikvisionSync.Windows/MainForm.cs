@@ -693,24 +693,32 @@ public sealed class MainForm : Form
             var pending = await _queue.CountPendingAsync(CancellationToken.None);
             var blocked = await _queue.CountBlockedAsync(CancellationToken.None);
             _queueStatus.Text = $"SQLite queue: {pending} waiting/retrying, {blocked} blocked";
-            var failures = await _queue.GetRecentFailuresAsync(50, CancellationToken.None);
+            var records = await _queue.GetRecordStatusesAsync(100, CancellationToken.None);
             _errorGrid.Columns.Clear();
             _errorGrid.Columns.Add("employee", "Employee");
             _errorGrid.Columns.Add("timestamp", "Attendance time");
             _errorGrid.Columns.Add("device", "Device");
-            _errorGrid.Columns.Add("attempts", "Attempts");
+            _errorGrid.Columns.Add("picture", "Image received");
+            _errorGrid.Columns.Add("checkin", "ERPNext checkin");
+            _errorGrid.Columns.Add("attachment", "Image sent");
+            _errorGrid.Columns.Add("checkin_name", "ERPNext name");
             _errorGrid.Columns.Add("state", "State");
-            _errorGrid.Columns.Add("error", "Failure reason");
+            _errorGrid.Columns.Add("error", "Issue");
             _errorGrid.Rows.Clear();
-            foreach (var failure in failures)
+            foreach (var record in records)
             {
                 _errorGrid.Rows.Add(
-                    failure.EmployeeNumber,
-                    failure.TimestampUtc,
-                    failure.DeviceId,
-                    failure.AttemptCount,
-                    failure.Status,
-                    failure.Error ?? "");
+                    record.EmployeeNumber,
+                    record.TimestampUtc,
+                    record.DeviceId,
+                    record.PictureReceived ? "Yes" : "No",
+                    record.CheckinSent ? "Sent" : "Not sent",
+                    record.PictureReceived
+                        ? record.AttachmentSent ? "Sent" : "Pending / failed"
+                        : "Not applicable",
+                    record.ERPNextCheckinName ?? "",
+                    record.QueueStatus,
+                    record.Error ?? "");
             }
         }
 

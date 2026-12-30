@@ -125,12 +125,22 @@ public sealed class SynchronizationEngine
                 if (result.Success)
                 {
                     await _queue.MarkSubmittedAsync(item.Id, cancellationToken);
+                    await _queue.MarkCheckinAndAttachmentAsync(
+                        item.Id,
+                        result.CheckinName,
+                        true,
+                        cancellationToken);
                     progress?.Report(new SyncProgress("ERPNext", item.Attendance.EmployeeNumber,
                         "Sent", sentIndex, pending.Count,
                         result.AlreadyExists ? "ERPNext already contained this checkin" : "Employee Checkin submitted"));
                 }
                 else
                 {
+                    await _queue.MarkCheckinAndAttachmentAsync(
+                        item.Id,
+                        result.CheckinName,
+                        false,
+                        cancellationToken);
                     if (IsPermanentFailure(result.Error))
                         await _queue.MarkBlockedAsync(item.Id, result.Error ?? "ERPNext submission failed", cancellationToken);
                     else

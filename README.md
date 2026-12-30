@@ -137,6 +137,14 @@ If ERPNext or the network is unavailable, the queued image remains in SQLite and
 later successful retry. If the Hikvision model or event payload does not provide a picture, the
 attendance record can still synchronize without an image.
 
+The Status page lists every attendance event with:
+
+- Image received — whether a picture was obtained from the Hikvision device
+- ERPNext checkin — whether the Employee Checkin was sent
+- Image sent — whether the ERPNext File attachment was uploaded
+- ERPNext name — the created or existing Employee Checkin
+- State and issue — queue status or the exact failure reason
+
 For the next punch, ERPNext is queried for the current shift window. The last Employee Checkin
 determines the next log type:
 

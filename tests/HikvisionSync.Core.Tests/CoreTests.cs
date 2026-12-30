@@ -380,6 +380,46 @@ public sealed class CoreTests
         }
     }
 
+    [Fact]
+    public async Task SQLite_queue_reports_picture_checkin_and_attachment_status()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"hikvision-status-{Guid.NewGuid():N}.db");
+        try
+        {
+            var queue = new AttendanceQueue(path);
+            await queue.InitializeAsync(CancellationToken.None);
+            var attendance = new AttendanceEvent(
+                "10.0.0.1",
+                "1001",
+                new DateTimeOffset(2026, 12, 30, 8, 0, 0, TimeSpan.FromHours(5)),
+                "status-picture-key",
+                null,
+                new byte[] { 137, 80, 78, 71 });
+            var id = await queue.EnqueueAsync(attendance, CancellationToken.None);
+            await queue.MarkCheckinAndAttachmentAsync(
+                id,
+                "EMP-CHCK-0001",
+                true,
+                CancellationToken.None);
+            await queue.MarkSubmittedAsync(id, CancellationToken.None);
+
+            var statuses = await queue.GetRecordStatusesAsync(10, CancellationToken.None);
+            Assert.Single(statuses);
+            Assert.True(statuses[0].PictureReceived);
+            Assert.True(statuses[0].CheckinSent);
+            Assert.True(statuses[0].AttachmentSent);
+            Assert.Equal("EMP-CHCK-0001", statuses[0].ERPNextCheckinName);
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            if (File.Exists(path))
+                try { File.Delete(path); } catch (IOException) { }
+        }
+    }
+
     [Theory]
     [InlineData(0, "IN")]
     [InlineData(1, "OUT")]

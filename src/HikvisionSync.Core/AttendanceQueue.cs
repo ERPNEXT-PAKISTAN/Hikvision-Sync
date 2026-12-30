@@ -45,6 +45,9 @@ public sealed class AttendanceQueue : IAttendanceQueue
             await command.ExecuteNonQueryAsync(cancellationToken);
             await EnsureColumnAsync(connection, "attendance_queue", "picture_url", "TEXT");
             await EnsureColumnAsync(connection, "attendance_queue", "picture_data", "BLOB");
+            await EnsureColumnAsync(connection, "attendance_queue", "checkin_sent", "INTEGER");
+            await EnsureColumnAsync(connection, "attendance_queue", "attachment_sent", "INTEGER");
+            await EnsureColumnAsync(connection, "attendance_queue", "erpnext_checkin_name", "TEXT");
         }
         finally { _gate.Release(); }
     }
@@ -114,6 +117,30 @@ public sealed class AttendanceQueue : IAttendanceQueue
     public async Task MarkSubmittedAsync(long queueId, CancellationToken cancellationToken)
     {
         await UpdateAsync(queueId, "submitted", null, cancellationToken);
+    }
+
+    public async Task MarkCheckinAndAttachmentAsync(
+        long queueId,
+        string? checkinName,
+        bool attachmentSent,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = new SqliteConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+        var command = connection.CreateCommand();
+        command.CommandText = """
+            UPDATE attendance_queue
+            SET checkin_sent=1,
+                attachment_sent=$attachment,
+                erpnext_checkin_name=$checkin,
+                updated_at=$now
+            WHERE id=$id
+            """;
+        command.Parameters.AddWithValue("$attachment", attachmentSent ? 1 : 0);
+        command.Parameters.AddWithValue("$checkin", checkinName is null ? DBNull.Value : checkinName);
+        command.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
+        command.Parameters.AddWithValue("$id", queueId);
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     public async Task MarkFailedAsync(long queueId, string error, CancellationToken cancellationToken)
@@ -231,6 +258,44 @@ public sealed class AttendanceQueue : IAttendanceQueue
                 reader.GetString(6)));
         }
         return failures;
+    }
+
+    public async Task<IReadOnlyList<AttendanceRecordStatus>> GetRecordStatusesAsync(
+        int maxCount,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = new SqliteConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+        var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT id, employee_number, timestamp_utc, device_id, status,
+                   CASE WHEN picture_url IS NOT NULL OR picture_data IS NOT NULL THEN 1 ELSE 0 END,
+                   COALESCE(checkin_sent,0),
+                   COALESCE(attachment_sent,0),
+                   erpnext_checkin_name,
+                   COALESCE(last_error,'')
+            FROM attendance_queue
+            ORDER BY id DESC
+            LIMIT $limit
+            """;
+        command.Parameters.AddWithValue("$limit", maxCount);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var statuses = new List<AttendanceRecordStatus>();
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            statuses.Add(new AttendanceRecordStatus(
+                reader.GetInt64(0),
+                reader.GetString(1),
+                reader.GetString(2),
+                reader.GetString(3),
+                reader.GetString(4),
+                reader.GetInt32(5) == 1,
+                reader.GetInt32(6) == 1,
+                reader.GetInt32(7) == 1,
+                reader.IsDBNull(8) ? null : reader.GetString(8),
+                reader.GetString(9)));
+        }
+        return statuses;
     }
 
     private static async Task EnsureColumnAsync(

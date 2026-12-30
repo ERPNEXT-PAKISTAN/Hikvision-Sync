@@ -42,11 +42,19 @@ public interface IAttendanceQueue
     Task<long> EnqueueAsync(AttendanceEvent attendance, CancellationToken cancellationToken);
     Task<IReadOnlyList<QueuedAttendance>> GetPendingAsync(int maxCount, CancellationToken cancellationToken);
     Task MarkSubmittedAsync(long queueId, CancellationToken cancellationToken);
+    Task MarkCheckinAndAttachmentAsync(
+        long queueId,
+        string? checkinName,
+        bool attachmentSent,
+        CancellationToken cancellationToken);
     Task MarkFailedAsync(long queueId, string error, CancellationToken cancellationToken);
     Task MarkBlockedAsync(long queueId, string error, CancellationToken cancellationToken);
     Task RetryFailedAsync(CancellationToken cancellationToken);
     Task<int> CountPendingAsync(CancellationToken cancellationToken);
     Task<int> CountBlockedAsync(CancellationToken cancellationToken);
+    Task<IReadOnlyList<AttendanceRecordStatus>> GetRecordStatusesAsync(
+        int maxCount,
+        CancellationToken cancellationToken);
     Task<IReadOnlyList<QueueFailure>> GetRecentFailuresAsync(int maxCount, CancellationToken cancellationToken);
     Task<DateTimeOffset?> GetDeviceCursorAsync(string deviceId, CancellationToken cancellationToken);
     Task SetDeviceCursorAsync(string deviceId, DateTimeOffset cursor, CancellationToken cancellationToken);

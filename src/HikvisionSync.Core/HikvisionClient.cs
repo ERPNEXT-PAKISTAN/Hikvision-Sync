@@ -88,18 +88,35 @@ public sealed class HikvisionClient : IHikvisionClient
     {
         if (attendance.PictureData is { Length: > 0 })
             return attendance.PictureData;
-        if (string.IsNullOrWhiteSpace(attendance.PictureUrl))
-            return null;
-
         using var http = CreateClient(device);
-        var url = attendance.PictureUrl;
-        if (url.StartsWith("/"))
-            url = $"{GetScheme(device.Host)}://{NormalizeHost(device.Host)}{url}";
-        using var response = await http.GetAsync(url, cancellationToken);
-        if (!response.IsSuccessStatusCode)
-            return null;
-        var bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken);
-        return bytes.Length > 0 ? bytes : null;
+        var candidates = new List<string>();
+        if (!string.IsNullOrWhiteSpace(attendance.PictureUrl))
+            candidates.Add(attendance.PictureUrl);
+        candidates.Add("/ISAPI/Intelligent/analysis/picture");
+        candidates.Add("/ISAPI/Streaming/channels/101/picture");
+
+        foreach (var candidate in candidates.Distinct())
+        {
+            var url = candidate;
+            if (url.StartsWith("/"))
+                url = $"{GetScheme(device.Host)}://{NormalizeHost(device.Host)}{url}";
+            try
+            {
+                using var response = await http.GetAsync(url, cancellationToken);
+                if (!response.IsSuccessStatusCode)
+                    continue;
+                var bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken);
+                if (bytes.Length > 0)
+                    return bytes;
+            }
+            catch (HttpRequestException)
+            {
+            }
+            catch (TaskCanceledException)
+            {
+            }
+        }
+        return null;
     }
 
     private HttpClient CreateClient(DeviceConfiguration device)
