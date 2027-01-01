@@ -86,6 +86,13 @@ public sealed class MainForm : Form
     private readonly Label _queueStatus = new();
     private readonly Label _lastSyncStatus = new();
     private readonly DataGridView _errorGrid = new();
+    private readonly DataGridView _blockedGrid = new();
+    private readonly Label _processingStatus = new();
+    private readonly DataGridView _processingGrid = new();
+    private readonly Dictionary<string, int> _processingRows = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Button _syncButton = new() { Text = "Sync now", AutoSize = true };
+    private readonly Button _backfillButton = new() { Text = "Download old events and sync", AutoSize = true };
+    private bool _syncRunning;
     private JsonConfigurationStore _configurationStore = null!;
     private AttendanceQueue _queue = null!;
     private SynchronizationEngine _engine = null!;
@@ -252,9 +259,8 @@ public sealed class MainForm : Form
         panel.Controls.Add(_syncFrom, 1, 2);
         panel.Controls.Add(new Label { Text = "Manual backfill to date", AutoSize = true }, 0, 3);
         panel.Controls.Add(_syncTo, 1, 3);
-        var backfill = new Button { Text = "Download old events and sync", AutoSize = true };
-        backfill.Click += async (_, _) => await SyncRangeAsync();
-        panel.Controls.Add(backfill, 1, 4);
+        _backfillButton.Click += async (_, _) => await SyncRangeAsync();
+        panel.Controls.Add(_backfillButton, 1, 4);
         panel.Controls.Add(_useFirstInLastOut, 1, 5);
         panel.Controls.Add(_captureEventPictures, 1, 6);
         panel.Controls.Add(_useErpNextShifts, 1, 7);
@@ -289,12 +295,14 @@ public sealed class MainForm : Form
     private TabPage BuildStatusPage()
     {
         var page = new TabPage("Status");
+        var sections = new TabControl { Dock = DockStyle.Fill };
+        var overview = new TabPage("Overview");
         var panel = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
             Padding = new Padding(20),
             ColumnCount = 1,
-            RowCount = 11
+            RowCount = 7
         };
         _status.Text = "Ready";
         _status.AutoSize = true;
@@ -320,24 +328,78 @@ public sealed class MainForm : Form
 
         var previewPicture = new Button { Text = "Preview Event Image", AutoSize = true };
         previewPicture.Click += async (_, _) => await PreviewEventImageAsync();
-        panel.Controls.Add(previewPicture, 0, 6);
-
         var retry = new Button { Text = "Retry Failed / Blocked Events", AutoSize = true };
         retry.Click += async (_, _) => await RetryFailedAsync();
-        panel.Controls.Add(retry, 0, 7);
-
         var retryPictures = new Button { Text = "Retry Failed Images", AutoSize = true };
         retryPictures.Click += async (_, _) => await RetryFailedPicturesAsync();
-        panel.Controls.Add(retryPictures, 0, 8);
-
-        var sync = new Button { Text = "Sync now", AutoSize = true };
-        sync.Click += async (_, _) => await SyncNowAsync();
-        panel.Controls.Add(sync, 0, 9);
+        _syncButton.Click += async (_, _) => await SyncNowAsync();
         var quit = new Button { Text = "Exit application", AutoSize = true };
         quit.Click += (_, _) => ExitApplication();
-        panel.Controls.Add(quit, 0, 10);
-        page.Controls.Add(panel);
+        var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };
+        actions.Controls.AddRange([previewPicture, retry, retryPictures, _syncButton, quit]);
+        panel.Controls.Add(actions, 0, 6);
+        overview.Controls.Add(panel);
+        sections.TabPages.Add(overview);
+
+        var processingPage = new TabPage("Currently Processing");
+        var processingPanel = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            Padding = new Padding(20),
+            ColumnCount = 1,
+            RowCount = 2
+        };
+        _processingStatus.Text = "No sync is currently running.";
+        _processingStatus.AutoSize = true;
+        processingPanel.Controls.Add(_processingStatus, 0, 0);
+        ConfigureStatusGrid(_processingGrid);
+        _processingGrid.Columns.Add("side", "System");
+        _processingGrid.Columns.Add("target", "Device / Employee");
+        _processingGrid.Columns.Add("state", "Current step");
+        _processingGrid.Columns.Add("progress", "Progress");
+        _processingGrid.Columns.Add("detail", "Details");
+        processingPanel.Controls.Add(_processingGrid, 0, 1);
+        processingPage.Controls.Add(processingPanel);
+        sections.TabPages.Add(processingPage);
+
+        var blockedPage = new TabPage("Blocked");
+        var blockedPanel = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            Padding = new Padding(20),
+            ColumnCount = 1,
+            RowCount = 3
+        };
+        var blockedIntro = new Label
+        {
+            Text = "Events that need attention are listed here separately. Fix the issue, then choose Retry Failed / Blocked Events from Overview.",
+            AutoSize = true
+        };
+        blockedPanel.Controls.Add(blockedIntro, 0, 0);
+        ConfigureStatusGrid(_blockedGrid);
+        _blockedGrid.Columns.Add("employee", "Employee");
+        _blockedGrid.Columns.Add("timestamp", "Attendance time");
+        _blockedGrid.Columns.Add("device", "Device");
+        _blockedGrid.Columns.Add("issue", "Why it is blocked");
+        blockedPanel.Controls.Add(_blockedGrid, 0, 1);
+        var retryBlocked = new Button { Text = "Retry Failed / Blocked Events", AutoSize = true };
+        retryBlocked.Click += async (_, _) => await RetryFailedAsync();
+        blockedPanel.Controls.Add(retryBlocked, 0, 2);
+        blockedPage.Controls.Add(blockedPanel);
+        sections.TabPages.Add(blockedPage);
+
+        page.Controls.Add(sections);
         return page;
+    }
+
+    private static void ConfigureStatusGrid(DataGridView grid)
+    {
+        grid.Dock = DockStyle.Fill;
+        grid.ReadOnly = true;
+        grid.AllowUserToAddRows = false;
+        grid.AllowUserToResizeRows = false;
+        grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
+        grid.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
     }
 
     private static void AddField(TableLayoutPanel panel, string label, Control control, int row)
@@ -512,8 +574,9 @@ public sealed class MainForm : Form
 
     private async Task SyncNowAsync()
     {
-        if (_engine is null)
+        if (_engine is null || _syncRunning)
             return;
+        BeginSyncDisplay();
         SetStatus("Synchronizing devices and ERPNext queue...", StatusKind.Info);
         var progress = new Progress<SyncProgress>(ReportLiveProgress);
         try
@@ -530,6 +593,11 @@ public sealed class MainForm : Form
         catch (Exception exception)
         {
             SetStatus($"Synchronization failed: {exception.Message}", StatusKind.Error);
+        }
+        finally
+        {
+            EndSyncDisplay();
+            await RefreshQueueTablesAsync();
         }
     }
 
@@ -589,7 +657,7 @@ public sealed class MainForm : Form
 
     private async Task SyncRangeAsync()
     {
-        if (_engine is null)
+        if (_engine is null || _syncRunning)
             return;
         var from = new DateTimeOffset(_syncFrom.Value.Date,
             TimeZoneInfo.Local.GetUtcOffset(_syncFrom.Value.Date));
@@ -605,6 +673,7 @@ public sealed class MainForm : Form
         _configuration.SyncFromDate = _syncFrom.Value.Date;
         _configuration.SyncToDate = _syncTo.Value.Date;
         await SaveConfigurationAsync(false);
+        BeginSyncDisplay();
         SetStatus($"Downloading Hikvision events from {_syncFrom.Value:d} to {_syncTo.Value:d}...", StatusKind.Info);
         var progress = new Progress<SyncProgress>(ReportLiveProgress);
 
@@ -625,6 +694,11 @@ public sealed class MainForm : Form
         catch (Exception exception)
         {
             SetStatus($"Backfill failed: {exception.Message}", StatusKind.Error);
+        }
+        finally
+        {
+            EndSyncDisplay();
+            await RefreshQueueTablesAsync();
         }
     }
 
@@ -733,6 +807,42 @@ public sealed class MainForm : Form
             _erpStatus.Text = progress.Total > 0
                 ? $"ERPNext: {progress.State} {progress.Current}/{progress.Total} — {progress.Detail}"
                 : $"ERPNext: {progress.State} — {progress.Detail}";
+
+        _processingStatus.Text = $"Sync is running — {progress.Side}: {progress.State}";
+        var key = $"{progress.Side}|{progress.Target}";
+        if (!_processingRows.TryGetValue(key, out var rowIndex) || rowIndex >= _processingGrid.Rows.Count)
+        {
+            rowIndex = _processingGrid.Rows.Add(progress.Side, progress.Target, progress.State, "", "");
+            _processingRows[key] = rowIndex;
+        }
+        var row = _processingGrid.Rows[rowIndex];
+        row.Cells["state"].Value = progress.State;
+        row.Cells["progress"].Value = progress.Total > 0
+            ? $"{progress.Current} / {progress.Total}"
+            : "—";
+        row.Cells["detail"].Value = progress.Detail ?? "";
+        if (progress.State == "Failed")
+            row.DefaultCellStyle.BackColor = Color.MistyRose;
+        else if (progress.State is "Sent" or "Received")
+            row.DefaultCellStyle.BackColor = Color.Honeydew;
+    }
+
+    private void BeginSyncDisplay()
+    {
+        _syncRunning = true;
+        _syncButton.Enabled = false;
+        _backfillButton.Enabled = false;
+        _processingRows.Clear();
+        _processingGrid.Rows.Clear();
+        _processingStatus.Text = "Sync is starting…";
+    }
+
+    private void EndSyncDisplay()
+    {
+        _syncRunning = false;
+        _syncButton.Enabled = true;
+        _backfillButton.Enabled = true;
+        _processingStatus.Text = "Sync finished. The last run is shown below; run Sync now to start another.";
     }
 
     private async Task RefreshStatusAsync(SyncResult result)
@@ -740,6 +850,18 @@ public sealed class MainForm : Form
         _deviceStatus.Text = $"Hikvision: {result.Retrieved} events received";
         _erpStatus.Text = $"ERPNext: {result.Submitted} submitted, {result.Failed} failed";
 
+        if (_queue is not null)
+        {
+            await RefreshQueueTablesAsync();
+        }
+
+        _lastSyncStatus.Text =
+            $"Last sync: {DateTime.Now:yyyy-MM-dd HH:mm:ss} — " +
+            $"{result.Retrieved} received, {result.Submitted} sent";
+    }
+
+    private async Task RefreshQueueTablesAsync()
+    {
         if (_queue is not null)
         {
             var pending = await _queue.CountPendingAsync(CancellationToken.None);
@@ -761,7 +883,9 @@ public sealed class MainForm : Form
             _errorGrid.Columns.Add("state", "State");
             _errorGrid.Columns.Add("error", "Issue");
             _errorGrid.Rows.Clear();
-            foreach (var record in records)
+            _blockedGrid.Rows.Clear();
+            foreach (var record in records.Where(record =>
+                         !record.QueueStatus.Equals("blocked", StringComparison.OrdinalIgnoreCase)))
             {
                 _errorGrid.Rows.Add(
                     record.Id,
@@ -780,11 +904,17 @@ public sealed class MainForm : Form
                     string.Join(" | ", new[] { record.Error, record.PictureError, record.AttachmentError }
                         .Where(x => !string.IsNullOrWhiteSpace(x))));
             }
+            foreach (var record in records.Where(record =>
+                         record.QueueStatus.Equals("blocked", StringComparison.OrdinalIgnoreCase)))
+            {
+                _blockedGrid.Rows.Add(
+                    record.EmployeeNumber,
+                    record.TimestampUtc,
+                    record.DeviceId,
+                    string.Join(" | ", new[] { record.Error, record.PictureError, record.AttachmentError }
+                        .Where(x => !string.IsNullOrWhiteSpace(x))));
+            }
         }
-
-        _lastSyncStatus.Text =
-            $"Last sync: {DateTime.Now:yyyy-MM-dd HH:mm:ss} — " +
-            $"{result.Retrieved} received, {result.Submitted} sent";
     }
 
     private static TimeZoneInfo FindTimeZone(string timezoneId)
