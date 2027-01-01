@@ -1,6 +1,6 @@
 # Hikvision Sync Manager
 
-Development version: **2.8.4** (allow a user-approved, device-specific HTTPS certificate pin).
+Development version: **2.8.5** (accept a matching, user-pinned unexpired camera certificate and explain rejected pins).
 
 Windows application for syncing Hikvision attendance records directly to ERPNext
 `Employee Checkin` records. Employees are identified automatically using ERPNext
@@ -99,6 +99,7 @@ device automatically and shows that row's full picture URL. HTTPS uses normal ce
 If the camera has a self-signed certificate or a certificate issued to another hostname, open **Devices**,
 click **Read + Trust HTTPS Certificate**, verify the displayed certificate fingerprint against the camera,
 and confirm. The application then accepts only that exact, unexpired certificate for this saved device;
+it rejects a changed pin, expired certificate, or revoked/invalid certificate and reports the rejection reason.
 all other devices continue using normal certificate validation.
 HCNetSDK selection is visible for diagnostics, but this build does not bundle Hikvision's proprietary
 runtime; use ISAPI unless you separately install a compatible official SDK runtime.

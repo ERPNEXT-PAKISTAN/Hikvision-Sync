@@ -13,6 +13,7 @@ public sealed class HikvisionClient : IHikvisionClient
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly Func<DeviceConfiguration, HttpMessageHandler>? _handlerFactory;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, HttpClient> _sessions = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, string> _certificateRejections = new();
 
     public HikvisionClient(IHttpClientFactory httpClientFactory, TimeZoneInfo destinationTimeZone, int timeoutSeconds = 30,
         TimeZoneInfo? sourceTimeZone = null,
@@ -139,14 +140,24 @@ public sealed class HikvisionClient : IHikvisionClient
             pictureUri = new UriBuilder(pictureUri) { Scheme = Uri.UriSchemeHttps, Port = baseUri.IsDefaultPort ? -1 : baseUri.Port }.Uri;
         if (pictureUri.Port != baseUri.Port)
             throw new HttpRequestException("The Hikvision picture URL does not use the configured device port.");
-        var response = await http.GetAsync(pictureUri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        async Task<HttpResponseMessage> GetPictureResponseAsync(Uri uri)
+        {
+            _certificateRejections.TryRemove(device.Id, out _);
+            try { return await http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken); }
+            catch (HttpRequestException exception) when (_certificateRejections.TryRemove(device.Id, out var reason))
+            {
+                throw new HttpRequestException($"HTTPS certificate rejected for {uri.Authority}: {reason}", exception, exception.StatusCode);
+            }
+        }
+
+        var response = await GetPictureResponseAsync(pictureUri);
         // Some devices advertise a plain HTTP picture URL while serving the same event image only
         // through their HTTPS web session. Retry the exact path on HTTPS with normal TLS validation.
         if (response.StatusCode == HttpStatusCode.NotFound && pictureUri.Scheme == Uri.UriSchemeHttp)
         {
             response.Dispose();
             var secureUri = new UriBuilder(pictureUri) { Scheme = Uri.UriSchemeHttps, Port = -1 }.Uri;
-            response = await http.GetAsync(secureUri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            response = await GetPictureResponseAsync(secureUri);
         }
         using (response)
         {
@@ -181,8 +192,17 @@ public sealed class HikvisionClient : IHikvisionClient
         { AllowAutoRedirect = false, UseCookies = true, CookieContainer = new CookieContainer() };
         if (handler is HttpClientHandler clientHandler)
             clientHandler.ServerCertificateCustomValidationCallback = (_, certificate, chain, errors) =>
-                HikvisionCertificateTrust.IsValidForDevicePin(certificate, chain, errors,
+            {
+                var reason = HikvisionCertificateTrust.GetDevicePinRejectionReason(certificate, chain, errors,
                     device.TrustedHttpsCertificateSha256, DateTime.UtcNow);
+                if (reason is null)
+                {
+                    _certificateRejections.TryRemove(device.Id, out var ignoredRejection);
+                    return true;
+                }
+                _certificateRejections[device.Id] = reason;
+                return false;
+            };
         var client = new HttpClient(handler);
         client.Timeout = TimeSpan.FromSeconds(_timeoutSeconds);
         client.DefaultRequestHeaders.Authorization = null;

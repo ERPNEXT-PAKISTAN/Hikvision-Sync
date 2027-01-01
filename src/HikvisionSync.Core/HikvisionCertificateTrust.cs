@@ -53,14 +53,32 @@ public static class HikvisionCertificateTrust
 
     public static bool IsValidForDevicePin(X509Certificate? certificate, X509Chain? chain,
         SslPolicyErrors errors, string? configuredFingerprint, DateTime utcNow)
+        => GetDevicePinRejectionReason(certificate, chain, errors, configuredFingerprint, utcNow) is null;
+
+    public static string? GetDevicePinRejectionReason(X509Certificate? certificate, X509Chain? chain,
+        SslPolicyErrors errors, string? configuredFingerprint, DateTime utcNow)
     {
-        if (errors == SslPolicyErrors.None) return true;
-        if (certificate is null || chain is null || !FingerprintMatches(certificate, configuredFingerprint)) return false;
+        if (errors == SslPolicyErrors.None) return null;
+        if (certificate is null) return "the device did not provide a certificate";
+        if (string.IsNullOrWhiteSpace(configuredFingerprint))
+            return "no HTTPS certificate fingerprint is trusted for this device; use Read + Trust HTTPS Certificate";
+        if (!FingerprintMatches(certificate, configuredFingerprint))
+            return $"certificate fingerprint does not match the saved pin (received {ComputeSha256Fingerprint(certificate)})";
         using var certificate2 = new X509Certificate2(certificate);
-        if (utcNow < certificate2.NotBefore.ToUniversalTime() || utcNow > certificate2.NotAfter.ToUniversalTime()) return false;
+        if (utcNow < certificate2.NotBefore.ToUniversalTime() || utcNow > certificate2.NotAfter.ToUniversalTime())
+            return "the pinned certificate is outside its validity dates";
         var allowedErrors = SslPolicyErrors.RemoteCertificateNameMismatch | SslPolicyErrors.RemoteCertificateChainErrors;
-        if ((errors & ~allowedErrors) != 0) return false;
-        return chain.ChainStatus.All(status => status.Status is X509ChainStatusFlags.NoError or
-            X509ChainStatusFlags.UntrustedRoot or X509ChainStatusFlags.PartialChain);
+        if ((errors & ~allowedErrors) != 0) return $"TLS reported unsupported certificate errors: {errors}";
+        if (errors.HasFlag(SslPolicyErrors.RemoteCertificateChainErrors) && chain is null)
+            return "Windows did not provide the certificate chain for validation";
+        var rejectedStatuses = X509ChainStatusFlags.Revoked | X509ChainStatusFlags.NotTimeValid |
+                               X509ChainStatusFlags.NotSignatureValid | X509ChainStatusFlags.NotValidForUsage |
+                               X509ChainStatusFlags.InvalidBasicConstraints | X509ChainStatusFlags.HasWeakSignature |
+                               X509ChainStatusFlags.ExplicitDistrust;
+        var badStatus = chain?.ChainStatus.Where(status => (status.Status & rejectedStatuses) != 0)
+            .Select(status => (X509ChainStatus?)status).FirstOrDefault();
+        if (badStatus.HasValue)
+            return $"certificate chain has a hard validation failure: {badStatus.Value.Status} ({badStatus.Value.StatusInformation.Trim()})";
+        return null;
     }
 }
