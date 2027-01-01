@@ -28,13 +28,15 @@ public sealed class ErpNextClient : IErpNextClient
         ErpNextConfiguration configuration,
         string checkinName,
         string? uploadedFileUrl,
+        string expectedFileName,
+        int expectedFileSize,
         CancellationToken cancellationToken)
     {
         var filters = "[[\"attached_to_doctype\",\"=\",\"Employee Checkin\"]," +
             "[\"attached_to_name\",\"=\",\"" +
             Uri.EscapeDataString(checkinName) + "\"]]";
         var url = "api/resource/File" +
-            "?fields=[\"name\",\"file_name\",\"file_url\"]" +
+            "?fields=[\"name\",\"file_name\",\"file_url\",\"is_private\",\"file_size\"]" +
             "&filters=" + Uri.EscapeDataString(filters) +
             "&order_by=creation desc&limit_page_length=20";
         using var request = CreateRequest(configuration, HttpMethod.Get, url);
@@ -57,12 +59,16 @@ public sealed class ErpNextClient : IErpNextClient
                 {
                     foreach (var file in data.EnumerateArray())
                     {
-                        if (file.TryGetProperty("file_url", out var fileUrlElement) &&
-                            fileUrlElement.GetString() == uploadedFileUrl)
+                        if (IsExactPrivateFile(file, uploadedFileUrl, expectedFileName, expectedFileSize))
                             return new AttachmentUploadResult(true, null);
                     }
                 }
-                return new AttachmentUploadResult(true, null);
+                else
+                {
+                    foreach (var file in data.EnumerateArray())
+                        if (IsExactPrivateFile(file, null, expectedFileName, expectedFileSize))
+                            return new AttachmentUploadResult(true, null);
+                }
             }
         }
         catch (JsonException)
@@ -71,6 +77,19 @@ public sealed class ErpNextClient : IErpNextClient
         return new AttachmentUploadResult(
             false,
             "ERPNext upload returned success but no attached File record was found");
+    }
+
+    private static bool IsPrivateFile(JsonElement file) =>
+        file.TryGetProperty("is_private", out var isPrivate) &&
+        (isPrivate.ValueKind == JsonValueKind.True || isPrivate.ValueKind == JsonValueKind.Number && isPrivate.GetInt32() == 1);
+
+    private static bool IsExactPrivateFile(JsonElement file, string? uploadedFileUrl, string expectedName, int expectedSize)
+    {
+        if (!IsPrivateFile(file) || !file.TryGetProperty("file_size", out var size) ||
+            !size.TryGetInt32(out var actualSize) || actualSize != expectedSize) return false;
+        if (!string.IsNullOrWhiteSpace(uploadedFileUrl))
+            return file.TryGetProperty("file_url", out var url) && url.GetString() == uploadedFileUrl;
+        return file.TryGetProperty("file_name", out var name) && name.GetString() == expectedName;
     }
 
     private static string? ParseUploadedFileUrl(string body)
@@ -120,17 +139,25 @@ public sealed class ErpNextClient : IErpNextClient
     {
         var url = "api/resource/Employee" +
             "?fields=[\"name\",\"status\"]&filters=[[\"attendance_device_id\",\"=\",\"" +
-            Uri.EscapeDataString(attendanceDeviceId) + "\"]]&limit_page_length=1";
+            Uri.EscapeDataString(attendanceDeviceId) + "\"]]&limit_page_length=50";
         using var request = CreateRequest(configuration, HttpMethod.Get, url);
         using var response = await _httpClient.SendAsync(request, cancellationToken);
         if (!response.IsSuccessStatusCode)
-            return null;
+        {
+            var errorBody = await response.Content.ReadAsStringAsync(cancellationToken);
+            throw new HttpRequestException(
+                $"ERPNext Employee lookup failed: HTTP {(int)response.StatusCode}: {SummarizeErpNextError(errorBody)}",
+                null, response.StatusCode);
+        }
         var json = await response.Content.ReadAsStringAsync(cancellationToken);
         using var document = JsonDocument.Parse(json);
         if (!document.RootElement.TryGetProperty("data", out var data) ||
             data.ValueKind != JsonValueKind.Array ||
             data.GetArrayLength() == 0)
             return null;
+        if (data.GetArrayLength() > 1)
+            throw new InvalidOperationException(
+                $"Multiple active ERPNext employees have attendance_device_id '{attendanceDeviceId}'. Resolve the mapping before syncing.");
         var employee = data[0];
         if (employee.TryGetProperty("status", out var status) &&
             !(status.GetString() ?? "").Equals("Active", StringComparison.OrdinalIgnoreCase))
@@ -243,13 +270,19 @@ public sealed class ErpNextClient : IErpNextClient
             $"[\"time\",\"=\",\"{Uri.EscapeDataString(erpTime)}\"]]";
         using var duplicateRequest = CreateRequest(configuration, HttpMethod.Get, duplicateUrl);
         using var duplicateResponse = await _httpClient.SendAsync(duplicateRequest, cancellationToken);
-        if (duplicateResponse.IsSuccessStatusCode)
+        var duplicateJson = await duplicateResponse.Content.ReadAsStringAsync(cancellationToken);
+        if (!duplicateResponse.IsSuccessStatusCode)
+            return new ErpNextSubmissionResult(false, false,
+                $"ERPNext existing-checkin lookup failed: HTTP {(int)duplicateResponse.StatusCode}: {SummarizeErpNextError(duplicateJson)}");
+        try
         {
-            var duplicateJson = await duplicateResponse.Content.ReadAsStringAsync(cancellationToken);
             using var duplicateDocument = JsonDocument.Parse(duplicateJson);
             if (duplicateDocument.RootElement.TryGetProperty("data", out var data) &&
                 data.ValueKind == JsonValueKind.Array && data.GetArrayLength() > 0)
             {
+                if (data.GetArrayLength() > 1)
+                    return new ErpNextSubmissionResult(false, true,
+                        "Multiple ERPNext Employee Checkins match this employee and timestamp; refusing an ambiguous attachment.");
                 var checkinName = data[0].TryGetProperty("name", out var nameElement)
                     ? nameElement.GetString()
                     : null;
@@ -266,6 +299,10 @@ public sealed class ErpNextClient : IErpNextClient
                         checkinName);
                 return new ErpNextSubmissionResult(true, true, null, checkinName);
             }
+        }
+        catch (JsonException)
+        {
+            return new ErpNextSubmissionResult(false, false, "ERPNext returned invalid JSON during existing-checkin lookup.");
         }
 
         var payload = new
@@ -308,7 +345,16 @@ public sealed class ErpNextClient : IErpNextClient
             return new ErpNextSubmissionResult(true, false, null, checkinName);
         }
         if ((int)response.StatusCode == 409 || body.Contains("duplicate", StringComparison.OrdinalIgnoreCase))
-            return new ErpNextSubmissionResult(true, true, null);
+        {
+            var existingName = await FindExistingCheckinNameAsync(configuration, employeeName, erpTime, cancellationToken);
+            if (string.IsNullOrWhiteSpace(existingName))
+                return new ErpNextSubmissionResult(false, true,
+                    "ERPNext rejected a duplicate checkin but the existing document name could not be confirmed.");
+            var attachmentResult = await AttachPictureAsync(configuration, existingName, attendance, cancellationToken);
+            return attachmentResult.Success
+                ? new ErpNextSubmissionResult(true, true, null, existingName)
+                : new ErpNextSubmissionResult(false, true, attachmentResult.Error, existingName);
+        }
         var detail = "ERPNext validation or submission failed";
         if (body.Contains("Latitude and longitude values are required", StringComparison.OrdinalIgnoreCase))
             detail = "ERPNext requires latitude and longitude. Enter them on the ERPNext page.";
@@ -331,13 +377,28 @@ public sealed class ErpNextClient : IErpNextClient
             $"HTTP {(int)response.StatusCode}: {detail}");
     }
 
+    private async Task<string?> FindExistingCheckinNameAsync(
+        ErpNextConfiguration configuration, string employeeName, string erpTime, CancellationToken cancellationToken)
+    {
+        var url = "api/resource/Employee%20Checkin?fields=[\"name\"]&filters=[[\"employee\",\"=\",\"" +
+                  Uri.EscapeDataString(employeeName) + "\"],[\"time\",\"=\",\"" +
+                  Uri.EscapeDataString(erpTime) + "\"]]";
+        using var request = CreateRequest(configuration, HttpMethod.Get, url);
+        using var response = await _httpClient.SendAsync(request, cancellationToken);
+        if (!response.IsSuccessStatusCode) return null;
+        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken));
+        if (!document.RootElement.TryGetProperty("data", out var data) ||
+            data.ValueKind != JsonValueKind.Array || data.GetArrayLength() != 1) return null;
+        return data[0].TryGetProperty("name", out var name) ? name.GetString() : null;
+    }
+
     private async Task<AttachmentUploadResult> AttachPictureAsync(
         ErpNextConfiguration configuration,
         string? checkinName,
         AttendanceEvent attendance,
         CancellationToken cancellationToken)
     {
-        if (attendance.PictureData is not { Length: > 0 })
+        if (attendance.PictureData is not { Length: > 0 } imageBytes)
             return new AttachmentUploadResult(true, null);
         if (string.IsNullOrWhiteSpace(checkinName))
             return new AttachmentUploadResult(
@@ -347,13 +408,21 @@ public sealed class ErpNextClient : IErpNextClient
         using var multipart = new MultipartFormDataContent();
         multipart.Add(new StringContent("Employee Checkin"), "doctype");
         multipart.Add(new StringContent(checkinName), "docname");
-        multipart.Add(new StringContent("0"), "is_private");
+        multipart.Add(new StringContent("1"), "is_private");
         multipart.Add(new StringContent("0"), "is_ignored");
 
-        var fileName = $"hikvision-{attendance.Timestamp:yyyyMMdd-HHmmss}.jpg";
-        var fileContent = new ByteArrayContent(attendance.PictureData);
-        fileContent.Headers.ContentType =
-            new System.Net.Http.Headers.MediaTypeHeaderValue("image/jpeg");
+        var mimeType = attendance.PictureMimeType ?? (ImageValidator.Validate(attendance.PictureData, out var detected) ? detected : "image/jpeg");
+        var extension = mimeType == "image/png" ? "png" : "jpg";
+        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(imageBytes)).ToLowerInvariant()[..16];
+        var deviceTag = new string(attendance.DeviceId.Where(char.IsLetterOrDigit).Take(24).ToArray());
+        var fileName = $"hikvision-{deviceTag}-{attendance.Timestamp:yyyyMMdd-HHmmss}-{hash}.{extension}";
+        var existingAttachment = await VerifyAttachmentAsync(configuration, checkinName, null,
+            fileName, imageBytes.Length, cancellationToken);
+        if (existingAttachment.Success) return existingAttachment;
+        if (existingAttachment.Error is not "ERPNext upload returned success but no attached File record was found")
+            return existingAttachment;
+        var fileContent = new ByteArrayContent(imageBytes);
+        fileContent.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(mimeType);
         multipart.Add(fileContent, "file", fileName);
 
         var baseUrl = configuration.BaseUrl.TrimEnd('/');
@@ -378,6 +447,8 @@ public sealed class ErpNextClient : IErpNextClient
             configuration,
             checkinName,
             fileUrl,
+            fileName,
+            imageBytes.Length,
             cancellationToken);
     }
 

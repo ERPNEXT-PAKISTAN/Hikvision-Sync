@@ -32,14 +32,16 @@ public static class AttendanceParser
             if (string.IsNullOrWhiteSpace(employee) || string.IsNullOrWhiteSpace(timeText))
                 continue;
 
-            if (!TryParseDeviceTime(timeText, out var localTime))
+            if (!DateTimeOffset.TryParse(timeText, CultureInfo.InvariantCulture,
+                    DateTimeStyles.AllowWhiteSpaces, out var timestamp))
                 continue;
-
-            var sourceTime = new DateTimeOffset(DateTime.SpecifyKind(localTime, DateTimeKind.Unspecified),
-                sourceTimeZone.GetUtcOffset(localTime));
-            var utc = sourceTime.ToUniversalTime();
-            var destination = TimeZoneInfo.ConvertTime(utc, destinationTimeZone);
-
+            // Timestamp without an offset is interpreted in the configured device zone.
+            if (!HasExplicitOffset(timeText))
+                timestamp = new DateTimeOffset(DateTime.SpecifyKind(timestamp.DateTime, DateTimeKind.Unspecified),
+                    sourceTimeZone.GetUtcOffset(timestamp.DateTime));
+            var destination = TimeZoneInfo.ConvertTime(timestamp, destinationTimeZone);
+            var serial = GetLong(item, "serialNo");
+            // Keep the established key format so upgrades match queue rows created by 2.6.0.
             var key = $"{employee}|{destination:yyyy-MM-dd'T'HH:mm:ss}|{deviceId}";
             var pictureUrl = GetFirstString(item,
                 "pictureURL", "pictureUrl", "picUrl", "capturePictureURL");
@@ -51,7 +53,18 @@ public static class AttendanceParser
                 destination,
                 key,
                 pictureUrl,
-                pictureData));
+                pictureData,
+                serial,
+                GetFirstString(item, "name"),
+                GetFirstString(item, "currentVerifyMode"),
+                GetInt(item, "major"),
+                GetInt(item, "minor"),
+                GetInt(item, "doorNo"),
+                GetInt(item, "picturesNumber"),
+                pictureData is null ? null : DetectMimeType(pictureData),
+                pictureData is null ? null : DetectMimeType(pictureData) == "image/png" ? "attendance.png" : "attendance.jpg",
+                GetFirstString(item, "attendanceStatus"),
+                timestamp));
         }
         return results;
     }
@@ -75,7 +88,14 @@ public static class AttendanceParser
                 continue;
             if (value.ValueKind == JsonValueKind.String)
             {
-                try { return Convert.FromBase64String(value.GetString() ?? ""); }
+                try
+                {
+                    var encoded = value.GetString() ?? "";
+                    if (encoded.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+                        encoded = encoded[(encoded.IndexOf(',') + 1)..];
+                    var decoded = Convert.FromBase64String(encoded);
+                    if (ImageValidator.Validate(decoded, out _)) return decoded;
+                }
                 catch (FormatException) { }
             }
         }
@@ -85,6 +105,17 @@ public static class AttendanceParser
     public static bool TryParseDeviceTime(string value, out DateTime dateTime) =>
         DateTime.TryParseExact(value[..Math.Min(value.Length, 19)], "yyyy-MM-dd'T'HH:mm:ss",
             CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out dateTime);
+
+    private static bool HasExplicitOffset(string value) =>
+        value.EndsWith('Z') || value.Length > 19 && (value[^6] == '+' || value[^6] == '-');
+
+    private static long? GetLong(JsonElement item, string name) =>
+        item.TryGetProperty(name, out var value) && value.TryGetInt64(out var number) ? number : null;
+
+    private static int? GetInt(JsonElement item, string name) =>
+        item.TryGetProperty(name, out var value) && value.TryGetInt32(out var number) ? number : null;
+
+    private static string DetectMimeType(byte[] bytes) => ImageValidator.Validate(bytes, out var type) ? type : "application/octet-stream";
 
     public static DeviceInfo ParseDeviceInfo(string xml)
     {

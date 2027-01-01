@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using System.Text.Json;
 using HikvisionSync.Core;
 using Microsoft.Data.Sqlite;
 
@@ -7,6 +8,10 @@ namespace HikvisionSync.Core.Tests;
 
 public sealed class CoreTests
 {
+    private static byte[] TinyPng => Convert.FromBase64String(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/WioAAAAASUVORK5CYII=");
+    private static byte[] TinyJpeg => Convert.FromBase64String(
+        "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAACAAIDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd3eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDnKKKK+/PhD//Z");
     [Fact]
     public void Parses_device_info_xml()
     {
@@ -26,6 +31,103 @@ public sealed class CoreTests
         Assert.Single(records);
         Assert.Equal("1001", records[0].EmployeeNumber);
         Assert.Equal("192.0.2.10", records[0].DeviceId);
+    }
+
+    [Fact]
+    public void Parses_original_picture_reference_and_preserves_event_offset_and_serial()
+    {
+        const string json = """{"AcsEvent":{"InfoList":[{"employeeNoString":"1001","name":"Person","time":"2027-01-01T09:00:13+05:00","serialNo":1771587,"currentVerifyMode":"cardOrFaceOrFp","major":5,"minor":75,"doorNo":1,"pictureURL":"http://192.0.2.10/LOCALS/pic/x.jpeg@WEB000000020121","picturesNumber":1}]}}""";
+        var zone = TimeZoneInfo.CreateCustomTimeZone("UTC", TimeSpan.Zero, "UTC", "UTC");
+        var record = Assert.Single(AttendanceParser.ParseJson(json, "192.0.2.10", zone, zone));
+        Assert.Equal(TimeSpan.FromHours(5), record.DeviceTimestamp?.Offset);
+        Assert.Equal(1771587L, record.EventSerialNumber);
+        Assert.Equal("cardOrFaceOrFp", record.VerificationMode);
+        Assert.Equal("http://192.0.2.10/LOCALS/pic/x.jpeg@WEB000000020121", record.PictureUrl);
+        Assert.Equal(1, record.PicturesNumber);
+    }
+
+    [Fact]
+    public void Image_validation_accepts_complete_png_and_rejects_error_payloads()
+    {
+        var png = TinyPng;
+        Assert.True(ImageValidator.Validate(png, out var mime));
+        Assert.Equal("image/png", mime);
+        Assert.True(ImageValidator.Validate(TinyJpeg, out mime));
+        Assert.Equal("image/jpeg", mime);
+        Assert.False(ImageValidator.Validate(Encoding.UTF8.GetBytes("<html>login</html>"), out _));
+        Assert.False(ImageValidator.Validate(new byte[] { 137, 80, 78, 71 }, out _));
+        Assert.False(ImageValidator.Validate(new byte[ImageValidator.MaximumBytes + 1], out _));
+    }
+
+    [Fact]
+    public async Task Hikvision_picture_download_uses_exact_same_device_event_url()
+    {
+        string? requested = null;
+        var client = new HikvisionClient(new TestHttpClientFactory(), TimeZoneInfo.Utc,
+            handlerFactory: _ => new StubHttpMessageHandler((request, _) =>
+            {
+                requested = request.RequestUri!.OriginalString;
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent(TinyPng) { Headers = { ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("image/png") } }
+                });
+            }));
+        var device = new DeviceConfiguration { Host = "192.0.2.10", Username = "user", Password = "pass" };
+        var eventUrl = "http://192.0.2.10/LOCALS/pic/202701_00/01.jpeg@WEB000000020121?key=a%2Fb";
+        var attendance = new AttendanceEvent("192.0.2.10", "1001", DateTimeOffset.UtcNow,
+            "picture-exact", eventUrl);
+        var picture = await client.GetEventPictureAsync(device, attendance, CancellationToken.None);
+        Assert.Equal(eventUrl, requested);
+        Assert.Equal(TinyPng, picture);
+    }
+
+    [Fact]
+    public async Task Hikvision_picture_download_rejects_untrusted_url_and_never_uses_snapshot_fallback()
+    {
+        var requests = 0;
+        var client = new HikvisionClient(new TestHttpClientFactory(), TimeZoneInfo.Utc,
+            handlerFactory: _ => new StubHttpMessageHandler((_, _) =>
+            {
+                requests++;
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(TinyPng) });
+            }));
+        var device = new DeviceConfiguration { Host = "192.0.2.10", Username = "user", Password = "pass" };
+        await Assert.ThrowsAsync<HttpRequestException>(() => client.GetEventPictureAsync(device,
+            new AttendanceEvent("192.0.2.10", "1001", DateTimeOffset.UtcNow, "external",
+                "http://192.0.2.11/private.jpeg"), CancellationToken.None));
+        var missing = await client.GetEventPictureAsync(device,
+            new AttendanceEvent("192.0.2.10", "1001", DateTimeOffset.UtcNow, "missing"), CancellationToken.None);
+        Assert.Null(missing);
+        Assert.Equal(0, requests);
+    }
+
+    [Fact]
+    public async Task Hikvision_pagination_reuses_search_id_for_every_page()
+    {
+        var searchIds = new List<string>();
+        var positions = new List<int>();
+        var client = new HikvisionClient(new TestHttpClientFactory(), TimeZoneInfo.Utc,
+            handlerFactory: _ => new StubHttpMessageHandler(async (request, token) =>
+            {
+                using var payload = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token));
+                var condition = payload.RootElement.GetProperty("AcsEventCond");
+                searchIds.Add(condition.GetProperty("searchID").GetString()!);
+                positions.Add(condition.GetProperty("searchResultPosition").GetInt32());
+                var position = positions[^1];
+                var count = position == 0 ? 30 : 1;
+                var events = Enumerable.Range(position + 1, count).Select(i =>
+                    $"{{\"employeeNoString\":\"{i}\",\"time\":\"2027-01-01T09:00:{i % 60:00}+00:00\",\"serialNo\":{i}}}");
+                var json = "{\"AcsEvent\":{\"totalMatches\":31,\"numOfMatches\":" + count +
+                    ",\"responseStatusStrg\":\"MORE\",\"InfoList\":[" + string.Join(',', events) + "]}}";
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+            }));
+        var records = await client.GetAttendanceAsync(
+            new DeviceConfiguration { Host = "192.0.2.10", TimeZoneId = "UTC" },
+            new DateTimeOffset(2027, 1, 1, 0, 0, 0, TimeSpan.Zero),
+            new DateTimeOffset(2027, 1, 2, 0, 0, 0, TimeSpan.Zero), CancellationToken.None);
+        Assert.Equal(31, records.Count);
+        Assert.Equal(new[] { 0, 30 }, positions);
+        Assert.Equal(searchIds[0], searchIds[1]);
     }
 
     [Fact]
@@ -134,7 +236,7 @@ public sealed class CoreTests
                     return new HttpResponseMessage(HttpStatusCode.OK)
                     {
                         Content = new StringContent(
-                            """{"data":[{"name":"FILE-1","file_name":"hikvision.jpg","file_url":"/files/hikvision.jpg"}]}""",
+                            """{"data":[{"name":"FILE-1","file_name":"hikvision.jpg","file_url":"/files/hikvision.jpg","is_private":1}]}""",
                             Encoding.UTF8,
                             "application/json")
                     };
@@ -319,32 +421,56 @@ public sealed class CoreTests
     public async Task ERPNext_submission_attaches_hikvision_picture()
     {
         var uploadCalled = false;
+        var fileQueries = 0;
+        var uploadWasPrivate = false;
+        var uploads = 0;
+        var checkinCreated = false;
+        var uploadedFileName = "";
         var handler = new StubHttpMessageHandler(async (request, _) =>
         {
             if (request.Method == HttpMethod.Get)
             {
                 if (request.RequestUri!.AbsolutePath.EndsWith("/api/resource/File"))
+                {
+                    fileQueries++;
+                    if (fileQueries == 1)
+                        return new HttpResponseMessage(HttpStatusCode.OK)
+                        { Content = new StringContent("{\"data\":[]}", Encoding.UTF8, "application/json") };
                     return new HttpResponseMessage(HttpStatusCode.OK)
                     {
-                        Content = new StringContent(
-                            """{"data":[{"name":"FILE-1","file_name":"hikvision.jpg","file_url":"/files/hikvision.jpg"}]}""",
-                            Encoding.UTF8,
-                            "application/json")
+                        Content = new StringContent(JsonSerializer.Serialize(new
+                        {
+                            data = new[] { new { name = "FILE-1", file_name = uploadedFileName,
+                                file_url = "/files/" + uploadedFileName, is_private = 1, file_size = 68 } }
+                        }), Encoding.UTF8, "application/json")
                     };
+                }
                 return new HttpResponseMessage(HttpStatusCode.OK)
                 {
-                    Content = new StringContent("""{"data":[]}""", Encoding.UTF8, "application/json")
+                    Content = new StringContent(checkinCreated
+                        ? """{"data":[{"name":"CHECKIN-1"}]}"""
+                        : """{"data":[]}""", Encoding.UTF8, "application/json")
                 };
             }
             if (request.RequestUri!.AbsolutePath.EndsWith("/upload_file"))
             {
                 uploadCalled = true;
+                uploads++;
+                var privateField = ((MultipartFormDataContent)request.Content!).FirstOrDefault(part =>
+                    part.Headers.ContentDisposition?.Name?.Trim('"') == "is_private");
+                uploadWasPrivate = privateField is not null && await privateField.ReadAsStringAsync() == "1";
+                uploadedFileName = ((MultipartFormDataContent)request.Content!).First(part =>
+                    part.Headers.ContentDisposition?.Name?.Trim('"') == "file")
+                    .Headers.ContentDisposition!.FileName!.Trim('"');
                 return new HttpResponseMessage(HttpStatusCode.OK)
                 {
-                    Content = new StringContent("""{"message":{"file_name":"hikvision.jpg"}}""",
-                        Encoding.UTF8, "application/json")
+                    Content = new StringContent(JsonSerializer.Serialize(new
+                    {
+                        message = new { file_name = uploadedFileName, file_url = "/files/" + uploadedFileName }
+                    }), Encoding.UTF8, "application/json")
                 };
             }
+            checkinCreated = true;
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent("""{"data":{"name":"CHECKIN-1"}}""",
@@ -358,7 +484,9 @@ public sealed class CoreTests
             new DateTimeOffset(2026, 12, 22, 8, 0, 0, TimeSpan.FromHours(5)),
             "picture-key",
             null,
-            new byte[] { 137, 80, 78, 71 });
+            TinyPng,
+            PictureMimeType: "image/png",
+            PictureFileName: "hikvision.png");
         var result = await client.SubmitEmployeeCheckinAsync(
             new ErpNextConfiguration
             {
@@ -371,9 +499,20 @@ public sealed class CoreTests
             "EMP-0001",
             CancellationToken.None,
             "IN");
+        var retryResult = await client.SubmitEmployeeCheckinAsync(
+            new ErpNextConfiguration
+            {
+                BaseUrl = "https://erp.example.test",
+                ApiKey = "key",
+                ApiSecret = "secret",
+                TimeZoneId = "Asia/Karachi"
+            }, attendance, "EMP-0001", CancellationToken.None, "IN");
 
         Assert.True(result.Success);
+        Assert.True(retryResult.Success);
         Assert.True(uploadCalled);
+        Assert.Equal(1, uploads);
+        Assert.True(uploadWasPrivate);
         Assert.Equal("CHECKIN-1", result.CheckinName);
     }
 
@@ -385,7 +524,7 @@ public sealed class CoreTests
         {
             var queue = new AttendanceQueue(path);
             await queue.InitializeAsync(CancellationToken.None);
-            var image = new byte[] { 137, 80, 78, 71 };
+            var image = TinyPng;
             var attendance = new AttendanceEvent(
                 "10.0.0.1",
                 "1001",
@@ -411,6 +550,106 @@ public sealed class CoreTests
     }
 
     [Fact]
+    public async Task SQLite_queue_updates_existing_checkin_when_original_picture_arrives_later()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"hikvision-recover-{Guid.NewGuid():N}.db");
+        try
+        {
+            var queue = new AttendanceQueue(path);
+            await queue.InitializeAsync(CancellationToken.None);
+            var timestamp = new DateTimeOffset(2027, 1, 1, 9, 0, 0, TimeSpan.FromHours(5));
+            var initial = new AttendanceEvent("10.0.0.1", "1001", timestamp, "serial-event", "/event-picture");
+            var id = await queue.EnqueueAsync(initial, CancellationToken.None);
+            await queue.MarkSubmittedAsync(id, CancellationToken.None);
+            await queue.MarkCheckinAndAttachmentAsync(id, "CHECKIN-1", false, CancellationToken.None);
+            var recovered = initial with { PictureData = TinyPng, PictureMimeType = "image/png", PictureFileName = "event.png" };
+            await queue.EnqueueAsync(recovered, CancellationToken.None);
+            var pending = await queue.GetPendingAsync(10, CancellationToken.None);
+            Assert.Single(pending);
+            Assert.Equal("CHECKIN-1", (await queue.GetRecordStatusesAsync(10, CancellationToken.None))[0].ERPNextCheckinName);
+            Assert.Equal("image/png", pending[0].Attendance.PictureMimeType);
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            if (File.Exists(path))
+                try { File.Delete(path); } catch (IOException) { }
+        }
+    }
+
+    [Fact]
+    public async Task SQLite_picture_retry_state_is_independent_and_uses_backoff()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"hikvision-picture-retry-{Guid.NewGuid():N}.db");
+        try
+        {
+            var queue = new AttendanceQueue(path);
+            await queue.InitializeAsync(CancellationToken.None);
+            var attendance = new AttendanceEvent("10.0.0.1", "1001",
+                new DateTimeOffset(2027, 1, 1, 9, 0, 0, TimeSpan.FromHours(5)),
+                "retry-picture-key", "/LOCALS/pic/event@WEB", EventSerialNumber: 12345);
+            var id = await queue.EnqueueAsync(attendance, CancellationToken.None);
+            var retries = await queue.GetPictureRetriesAsync(10, CancellationToken.None);
+            Assert.Single(retries);
+            Assert.Equal(12345L, retries[0].Attendance.EventSerialNumber);
+            await queue.MarkPictureAttemptAsync(id, "HTTP 503", CancellationToken.None);
+            Assert.Empty(await queue.GetPictureRetriesAsync(10, CancellationToken.None));
+            await queue.SavePictureAsync(id, TinyPng, "image/png", "event.png", CancellationToken.None);
+            Assert.Empty(await queue.GetPictureRetriesAsync(10, CancellationToken.None));
+            Assert.Equal("Received", (await queue.GetRecordStatusesAsync(10, CancellationToken.None))[0].PictureStatus);
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            if (File.Exists(path))
+                try { File.Delete(path); } catch (IOException) { }
+        }
+    }
+
+    [Fact]
+    public async Task SQLite_legacy_database_migration_preserves_queued_attendance()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"hikvision-legacy-{Guid.NewGuid():N}.db");
+        try
+        {
+            await using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path }.ToString()))
+            {
+                await connection.OpenAsync();
+                var command = connection.CreateCommand();
+                command.CommandText = """
+                    CREATE TABLE attendance_queue (
+                      id INTEGER PRIMARY KEY AUTOINCREMENT,device_id TEXT NOT NULL,employee_number TEXT NOT NULL,
+                      timestamp_utc TEXT NOT NULL,source_key TEXT NOT NULL UNIQUE,status TEXT NOT NULL DEFAULT 'pending',
+                      attempt_count INTEGER NOT NULL DEFAULT 0,last_error TEXT,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+                    INSERT INTO attendance_queue(device_id,employee_number,timestamp_utc,source_key,status,attempt_count,created_at,updated_at)
+                    VALUES('10.0.0.1','1001','2027-01-01T04:00:00.0000000Z',
+                      '1001|2027-01-01T09:00:00|10.0.0.1','pending',2,'2027-01-01T04:00:00Z','2027-01-01T04:00:00Z');
+                    """;
+                await command.ExecuteNonQueryAsync();
+            }
+            var queue = new AttendanceQueue(path);
+            await queue.InitializeAsync(CancellationToken.None);
+            var pending = await queue.GetPendingAsync(10, CancellationToken.None);
+            Assert.Single(pending);
+            Assert.Equal(2, pending[0].AttemptCount);
+            Assert.Equal("1001|2027-01-01T09:00:00|10.0.0.1", pending[0].Attendance.SourceRecordKey);
+            Assert.Null(pending[0].Attendance.PictureData);
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            if (File.Exists(path))
+                try { File.Delete(path); } catch (IOException) { }
+        }
+    }
+
+    [Fact]
     public async Task SQLite_queue_reports_picture_checkin_and_attachment_status()
     {
         var path = Path.Combine(Path.GetTempPath(), $"hikvision-status-{Guid.NewGuid():N}.db");
@@ -424,7 +663,7 @@ public sealed class CoreTests
                 new DateTimeOffset(2026, 12, 30, 8, 0, 0, TimeSpan.FromHours(5)),
                 "status-picture-key",
                 null,
-                new byte[] { 137, 80, 78, 71 });
+                TinyPng);
             var id = await queue.EnqueueAsync(attendance, CancellationToken.None);
             await queue.MarkCheckinAndAttachmentAsync(
                 id,
@@ -545,5 +784,10 @@ public sealed class CoreTests
         var shiftStart = localDate.AddDays(-1).Add(nightStart);
         Assert.Equal(new DateTime(2026, 12, 21, 18, 0, 0), shiftStart);
         Assert.True(timestamp.TimeOfDay < nightEnd);
+    }
+
+    private sealed class TestHttpClientFactory : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => new();
     }
 }

@@ -48,8 +48,115 @@ public sealed class AttendanceQueue : IAttendanceQueue
             await EnsureColumnAsync(connection, "attendance_queue", "checkin_sent", "INTEGER");
             await EnsureColumnAsync(connection, "attendance_queue", "attachment_sent", "INTEGER");
             await EnsureColumnAsync(connection, "attendance_queue", "erpnext_checkin_name", "TEXT");
+            await EnsureColumnAsync(connection, "attendance_queue", "picture_mime_type", "TEXT");
+            await EnsureColumnAsync(connection, "attendance_queue", "picture_filename", "TEXT");
+            await EnsureColumnAsync(connection, "attendance_queue", "event_serial_number", "INTEGER");
+            await EnsureColumnAsync(connection, "attendance_queue", "picture_attempt_count", "INTEGER NOT NULL DEFAULT 0");
+            await EnsureColumnAsync(connection, "attendance_queue", "picture_last_attempt_utc", "TEXT");
+            await EnsureColumnAsync(connection, "attendance_queue", "last_picture_error", "TEXT");
+            command = connection.CreateCommand();
+            command.CommandText = """
+                CREATE INDEX IF NOT EXISTS idx_attendance_picture_retry
+                ON attendance_queue(picture_attempt_count,picture_last_attempt_utc)
+                WHERE picture_url IS NOT NULL AND picture_data IS NULL;
+                """;
+            await command.ExecuteNonQueryAsync(cancellationToken);
+            await EnsureColumnAsync(connection, "attendance_queue", "device_timestamp", "TEXT");
+            await EnsureColumnAsync(connection, "attendance_queue", "attachment_attempt_count", "INTEGER NOT NULL DEFAULT 0");
+            await EnsureColumnAsync(connection, "attendance_queue", "last_attachment_error", "TEXT");
         }
         finally { _gate.Release(); }
+    }
+
+    public async Task<IReadOnlyList<PictureRetry>> GetPictureRetriesAsync(int maxCount, CancellationToken cancellationToken)
+    {
+        await using var connection = new SqliteConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+        var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT id,device_id,employee_number,timestamp_utc,source_key,picture_url,event_serial_number,
+                   picture_attempt_count,picture_mime_type,picture_filename,device_timestamp
+            FROM attendance_queue
+            WHERE picture_url IS NOT NULL AND picture_data IS NULL AND COALESCE(picture_attempt_count,0)<10
+              AND (picture_last_attempt_utc IS NULL OR
+                   julianday(picture_last_attempt_utc) <= julianday('now',
+                     '-' || CASE WHEN (1 << MIN(COALESCE(picture_attempt_count,0),6)) > 60 THEN 60
+                                 ELSE (1 << MIN(COALESCE(picture_attempt_count,0),6)) END || ' minutes'))
+            ORDER BY id LIMIT $limit
+            """;
+        command.Parameters.AddWithValue("$limit", maxCount);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var retries = new List<PictureRetry>();
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var attendance = new AttendanceEvent(reader.GetString(1), reader.GetString(2),
+                DateTimeOffset.Parse(reader.GetString(3), null, System.Globalization.DateTimeStyles.RoundtripKind),
+                reader.GetString(4), reader.GetString(5), EventSerialNumber: reader.IsDBNull(6) ? null : reader.GetInt64(6),
+                PictureMimeType: reader.IsDBNull(8) ? null : reader.GetString(8),
+                PictureFileName: reader.IsDBNull(9) ? null : reader.GetString(9),
+                DeviceTimestamp: reader.IsDBNull(10) ? null : DateTimeOffset.Parse(reader.GetString(10)));
+            retries.Add(new PictureRetry(reader.GetInt64(0), attendance, reader.GetInt32(7)));
+        }
+        return retries;
+    }
+
+    public async Task<byte[]?> GetPictureDataAsync(long queueId, CancellationToken cancellationToken)
+    {
+        await using var connection = new SqliteConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+        var command = connection.CreateCommand();
+        command.CommandText = "SELECT picture_data FROM attendance_queue WHERE id=$id";
+        command.Parameters.AddWithValue("$id", queueId);
+        var value = await command.ExecuteScalarAsync(cancellationToken);
+        return value is byte[] bytes ? bytes : null;
+    }
+
+    public async Task SavePictureAsync(long queueId, byte[] bytes, string mimeType, string fileName, CancellationToken cancellationToken)
+    {
+        await using var connection = new SqliteConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+        var command = connection.CreateCommand();
+        command.CommandText = """
+            UPDATE attendance_queue SET picture_data=$bytes,picture_mime_type=$mime,
+              picture_filename=$filename,last_picture_error=NULL,
+              status=CASE WHEN checkin_sent=1 AND COALESCE(attachment_sent,0)=0 THEN 'pending' ELSE status END,
+              updated_at=$now WHERE id=$id
+            """;
+        command.Parameters.AddWithValue("$bytes", bytes);
+        command.Parameters.AddWithValue("$mime", mimeType);
+        command.Parameters.AddWithValue("$filename", fileName);
+        command.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
+        command.Parameters.AddWithValue("$id", queueId);
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    public async Task MarkPictureAttemptAsync(long queueId, string? error, CancellationToken cancellationToken)
+    {
+        await using var connection = new SqliteConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+        var command = connection.CreateCommand();
+        command.CommandText = """
+            UPDATE attendance_queue SET picture_attempt_count=COALESCE(picture_attempt_count,0)+1,
+              picture_last_attempt_utc=$now,last_picture_error=$error,updated_at=$now WHERE id=$id
+            """;
+        command.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
+        command.Parameters.AddWithValue("$error", error is null ? DBNull.Value : error);
+        command.Parameters.AddWithValue("$id", queueId);
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    public async Task RetryFailedPicturesAsync(CancellationToken cancellationToken)
+    {
+        await using var connection = new SqliteConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+        var command = connection.CreateCommand();
+        command.CommandText = """
+            UPDATE attendance_queue SET picture_attempt_count=0,picture_last_attempt_utc=NULL,
+              last_picture_error=NULL,updated_at=$now
+            WHERE picture_url IS NOT NULL AND picture_data IS NULL
+            """;
+        command.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     public async Task<long> EnqueueAsync(AttendanceEvent attendance, CancellationToken cancellationToken)
@@ -61,11 +168,23 @@ public sealed class AttendanceQueue : IAttendanceQueue
             await connection.OpenAsync(cancellationToken);
             var command = connection.CreateCommand();
             command.CommandText = """
-                INSERT OR IGNORE INTO attendance_queue
+                INSERT INTO attendance_queue
                 (device_id, employee_number, timestamp_utc, source_key, picture_url, picture_data,
-                 status, created_at, updated_at)
+                 picture_mime_type, picture_filename, event_serial_number, device_timestamp, status, created_at, updated_at)
                 VALUES ($device, $employee, $timestamp, $key, $picture_url, $picture_data,
-                 'pending', $now, $now);
+                 $mime, $filename, $serial, $device_timestamp, 'pending', $now, $now)
+                ON CONFLICT(source_key) DO UPDATE SET
+                  picture_url=COALESCE(excluded.picture_url, attendance_queue.picture_url),
+                  picture_data=COALESCE(attendance_queue.picture_data, excluded.picture_data),
+                  picture_mime_type=COALESCE(attendance_queue.picture_mime_type, excluded.picture_mime_type),
+                  picture_filename=COALESCE(attendance_queue.picture_filename, excluded.picture_filename),
+                  event_serial_number=COALESCE(attendance_queue.event_serial_number, excluded.event_serial_number),
+                  device_timestamp=COALESCE(attendance_queue.device_timestamp, excluded.device_timestamp),
+                  status=CASE WHEN attendance_queue.checkin_sent=1
+                                   AND COALESCE(attendance_queue.attachment_sent,0)=0
+                                   AND excluded.picture_data IS NOT NULL
+                              THEN 'pending' ELSE attendance_queue.status END,
+                  updated_at=excluded.updated_at;
                 SELECT id FROM attendance_queue WHERE source_key = $key;
                 """;
             var now = DateTime.UtcNow.ToString("O");
@@ -77,6 +196,10 @@ public sealed class AttendanceQueue : IAttendanceQueue
                 attendance.PictureUrl is null ? DBNull.Value : attendance.PictureUrl);
             command.Parameters.AddWithValue("$picture_data",
                 attendance.PictureData is null ? DBNull.Value : attendance.PictureData);
+            command.Parameters.AddWithValue("$mime", attendance.PictureMimeType is null ? DBNull.Value : attendance.PictureMimeType);
+            command.Parameters.AddWithValue("$filename", attendance.PictureFileName is null ? DBNull.Value : attendance.PictureFileName);
+            command.Parameters.AddWithValue("$serial", attendance.EventSerialNumber.HasValue ? attendance.EventSerialNumber.Value : DBNull.Value);
+            command.Parameters.AddWithValue("$device_timestamp", attendance.DeviceTimestamp.HasValue ? attendance.DeviceTimestamp.Value.ToString("O") : DBNull.Value);
             command.Parameters.AddWithValue("$now", now);
             return Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken));
         }
@@ -90,10 +213,12 @@ public sealed class AttendanceQueue : IAttendanceQueue
         var command = connection.CreateCommand();
         command.CommandText = """
             SELECT id, device_id, employee_number, timestamp_utc, source_key, attempt_count,
-                   picture_url, picture_data
+                   picture_url, picture_data, event_serial_number, picture_mime_type, picture_filename, device_timestamp
             FROM attendance_queue
             WHERE status IN ('pending','failed')
               AND (status='pending' OR attempt_count < 10)
+               OR (checkin_sent=1 AND attachment_sent=0 AND picture_data IS NOT NULL
+                   AND COALESCE(attachment_attempt_count,0)<10)
             ORDER BY id LIMIT $limit
             """;
         command.Parameters.AddWithValue("$limit", maxCount);
@@ -108,7 +233,11 @@ public sealed class AttendanceQueue : IAttendanceQueue
                 DateTimeOffset.Parse(reader.GetString(3), null, System.Globalization.DateTimeStyles.RoundtripKind),
                 reader.GetString(4),
                 reader.IsDBNull(6) ? null : reader.GetString(6),
-                reader.IsDBNull(7) ? null : (byte[])reader.GetValue(7));
+                reader.IsDBNull(7) ? null : (byte[])reader.GetValue(7),
+                reader.IsDBNull(8) ? null : reader.GetInt64(8),
+                PictureMimeType: reader.IsDBNull(9) ? null : reader.GetString(9),
+                PictureFileName: reader.IsDBNull(10) ? null : reader.GetString(10),
+                DeviceTimestamp: reader.IsDBNull(11) ? null : DateTimeOffset.Parse(reader.GetString(11)));
             result.Add(new QueuedAttendance(id, attendance, reader.GetInt32(5)));
         }
         return result;
@@ -123,7 +252,8 @@ public sealed class AttendanceQueue : IAttendanceQueue
         long queueId,
         string? checkinName,
         bool attachmentSent,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? attachmentError = null)
     {
         await using var connection = new SqliteConnection(_connectionString);
         await connection.OpenAsync(cancellationToken);
@@ -132,12 +262,17 @@ public sealed class AttendanceQueue : IAttendanceQueue
             UPDATE attendance_queue
             SET checkin_sent=1,
                 attachment_sent=$attachment,
+                last_attachment_error=$attachment_error,
+                attachment_attempt_count=CASE WHEN $attachment=0 AND picture_data IS NOT NULL
+                                              THEN COALESCE(attachment_attempt_count,0)+1
+                                              ELSE COALESCE(attachment_attempt_count,0) END,
                 erpnext_checkin_name=$checkin,
                 updated_at=$now
             WHERE id=$id
             """;
         command.Parameters.AddWithValue("$attachment", attachmentSent ? 1 : 0);
         command.Parameters.AddWithValue("$checkin", checkinName is null ? DBNull.Value : checkinName);
+        command.Parameters.AddWithValue("$attachment_error", attachmentError is null ? DBNull.Value : attachmentError);
         command.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
         command.Parameters.AddWithValue("$id", queueId);
         await command.ExecuteNonQueryAsync(cancellationToken);
@@ -160,8 +295,10 @@ public sealed class AttendanceQueue : IAttendanceQueue
         var command = connection.CreateCommand();
         command.CommandText = """
             UPDATE attendance_queue
-            SET status='pending', updated_at=$now
+            SET status='pending', attachment_attempt_count=0, last_attachment_error=NULL, updated_at=$now
             WHERE status IN ('failed','blocked')
+               OR (checkin_sent=1 AND attachment_sent=0 AND picture_data IS NOT NULL
+                   AND last_attachment_error IS NOT NULL)
             """;
         command.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
         await command.ExecuteNonQueryAsync(cancellationToken);
@@ -176,6 +313,8 @@ public sealed class AttendanceQueue : IAttendanceQueue
             SELECT COUNT(*) FROM attendance_queue
             WHERE status='pending'
                OR (status='failed' AND attempt_count < 10)
+               OR (checkin_sent=1 AND attachment_sent=0 AND picture_data IS NOT NULL
+                   AND COALESCE(attachment_attempt_count,0)<10)
             """;
         return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken));
     }
@@ -269,11 +408,20 @@ public sealed class AttendanceQueue : IAttendanceQueue
         var command = connection.CreateCommand();
         command.CommandText = """
             SELECT id, employee_number, timestamp_utc, device_id, status,
-                   CASE WHEN picture_url IS NOT NULL OR picture_data IS NOT NULL THEN 1 ELSE 0 END,
+                   CASE WHEN picture_data IS NOT NULL AND length(picture_data)>0 THEN 1 ELSE 0 END,
                    COALESCE(checkin_sent,0),
                    COALESCE(attachment_sent,0),
                    erpnext_checkin_name,
-                   COALESCE(last_error,'')
+                   COALESCE(last_error,''),
+                   CASE WHEN picture_data IS NOT NULL AND length(picture_data)>0 THEN 'Received'
+                        WHEN picture_url IS NULL THEN 'Not Available'
+                        WHEN COALESCE(picture_attempt_count,0)>=10 THEN 'Failed' ELSE 'Pending' END,
+                   COALESCE(last_picture_error,''),
+                   CASE WHEN picture_data IS NULL THEN 'Not Required'
+                        WHEN COALESCE(attachment_sent,0)=1 THEN 'Verified'
+                        WHEN last_attachment_error IS NOT NULL AND COALESCE(attachment_attempt_count,0)>=10 THEN 'Failed'
+                        ELSE 'Pending' END
+                   ,COALESCE(last_attachment_error,'')
             FROM attendance_queue
             ORDER BY id DESC
             LIMIT $limit
@@ -293,7 +441,11 @@ public sealed class AttendanceQueue : IAttendanceQueue
                 reader.GetInt32(6) == 1,
                 reader.GetInt32(7) == 1,
                 reader.IsDBNull(8) ? null : reader.GetString(8),
-                reader.GetString(9)));
+                reader.GetString(9),
+                reader.GetString(10),
+                reader.GetString(11),
+                reader.GetString(12),
+                reader.GetString(13)));
         }
         return statuses;
     }

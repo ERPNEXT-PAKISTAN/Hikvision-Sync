@@ -46,7 +46,18 @@ public sealed record AttendanceEvent(
     DateTimeOffset Timestamp,
     string SourceRecordKey,
     string? PictureUrl = null,
-    byte[]? PictureData = null);
+    byte[]? PictureData = null,
+    long? EventSerialNumber = null,
+    string? EmployeeName = null,
+    string? VerificationMode = null,
+    int? MajorEventCode = null,
+    int? MinorEventCode = null,
+    int? DoorNumber = null,
+    int? PicturesNumber = null,
+    string? PictureMimeType = null,
+    string? PictureFileName = null,
+    string? AttendanceStatus = null,
+    DateTimeOffset? DeviceTimestamp = null);
 
 public sealed record SyncResult(int Retrieved, int Queued, int Submitted, int Failed);
 
@@ -74,6 +85,10 @@ public sealed record AttendanceRecordStatus(
     bool CheckinSent,
     bool AttachmentSent,
     string? ERPNextCheckinName,
-    string? Error);
+    string? Error,
+    string PictureStatus = "Not Requested",
+    string? PictureError = null,
+    string AttachmentStatus = "Not Required",
+    string? AttachmentError = null);
 
 public sealed record AttachmentUploadResult(bool Success, string? Error);

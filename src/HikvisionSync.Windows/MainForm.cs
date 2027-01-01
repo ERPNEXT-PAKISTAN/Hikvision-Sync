@@ -294,7 +294,7 @@ public sealed class MainForm : Form
             Dock = DockStyle.Fill,
             Padding = new Padding(20),
             ColumnCount = 1,
-            RowCount = 8
+            RowCount = 11
         };
         _status.Text = "Ready";
         _status.AutoSize = true;
@@ -318,16 +318,24 @@ public sealed class MainForm : Form
         _errorGrid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
         panel.Controls.Add(_errorGrid, 0, 5);
 
+        var previewPicture = new Button { Text = "Preview Event Image", AutoSize = true };
+        previewPicture.Click += async (_, _) => await PreviewEventImageAsync();
+        panel.Controls.Add(previewPicture, 0, 6);
+
         var retry = new Button { Text = "Retry Failed / Blocked Events", AutoSize = true };
         retry.Click += async (_, _) => await RetryFailedAsync();
-        panel.Controls.Add(retry, 0, 6);
+        panel.Controls.Add(retry, 0, 7);
+
+        var retryPictures = new Button { Text = "Retry Failed Images", AutoSize = true };
+        retryPictures.Click += async (_, _) => await RetryFailedPicturesAsync();
+        panel.Controls.Add(retryPictures, 0, 8);
 
         var sync = new Button { Text = "Sync now", AutoSize = true };
         sync.Click += async (_, _) => await SyncNowAsync();
-        panel.Controls.Add(sync, 0, 7);
+        panel.Controls.Add(sync, 0, 9);
         var quit = new Button { Text = "Exit application", AutoSize = true };
         quit.Click += (_, _) => ExitApplication();
-        panel.Controls.Add(quit, 0, 8);
+        panel.Controls.Add(quit, 0, 10);
         page.Controls.Add(panel);
         return page;
     }
@@ -535,6 +543,50 @@ public sealed class MainForm : Form
         await SyncNowAsync();
     }
 
+    private async Task RetryFailedPicturesAsync()
+    {
+        if (_queue is null) return;
+        SetStatus("Resetting failed image attempts and retrying original Hikvision event pictures...", StatusKind.Info);
+        await _queue.RetryFailedPicturesAsync(CancellationToken.None);
+        await SyncNowAsync();
+    }
+
+    private async Task PreviewEventImageAsync()
+    {
+        if (_queue is null || _errorGrid.CurrentRow is null || !_errorGrid.Columns.Contains("id"))
+        {
+            SetStatus("Select an attendance event first.", StatusKind.Warning);
+            return;
+        }
+        var id = Convert.ToInt64(_errorGrid.CurrentRow.Cells["id"].Value);
+        var bytes = await _queue.GetPictureDataAsync(id, CancellationToken.None);
+        if (bytes is null)
+        {
+            SetStatus("This event does not have a locally stored image.", StatusKind.Warning);
+            return;
+        }
+        try
+        {
+            using var stream = new MemoryStream(bytes);
+            using var decoded = Image.FromStream(stream);
+            var picture = new PictureBox { Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.Zoom, Image = decoded };
+            using var preview = new Form
+            {
+                Text = "Hikvision Event Image",
+                StartPosition = FormStartPosition.CenterParent,
+                Width = 850,
+                Height = 650
+            };
+            preview.Controls.Add(picture);
+            preview.ShowDialog(this);
+            picture.Image = null;
+        }
+        catch (Exception exception)
+        {
+            SetStatus($"Could not preview event image: {exception.Message}", StatusKind.Error);
+        }
+    }
+
     private async Task SyncRangeAsync()
     {
         if (_engine is null)
@@ -695,12 +747,16 @@ public sealed class MainForm : Form
             _queueStatus.Text = $"SQLite queue: {pending} waiting/retrying, {blocked} blocked";
             var records = await _queue.GetRecordStatusesAsync(100, CancellationToken.None);
             _errorGrid.Columns.Clear();
+            var idColumn = new DataGridViewTextBoxColumn { Name = "id", HeaderText = "ID", Visible = false };
+            _errorGrid.Columns.Add(idColumn);
             _errorGrid.Columns.Add("employee", "Employee");
             _errorGrid.Columns.Add("timestamp", "Attendance time");
             _errorGrid.Columns.Add("device", "Device");
             _errorGrid.Columns.Add("picture", "Image received");
+            _errorGrid.Columns.Add("picture_status", "Picture status");
             _errorGrid.Columns.Add("checkin", "ERPNext checkin");
             _errorGrid.Columns.Add("attachment", "Image sent");
+            _errorGrid.Columns.Add("attachment_status", "Attachment status");
             _errorGrid.Columns.Add("checkin_name", "ERPNext name");
             _errorGrid.Columns.Add("state", "State");
             _errorGrid.Columns.Add("error", "Issue");
@@ -708,17 +764,21 @@ public sealed class MainForm : Form
             foreach (var record in records)
             {
                 _errorGrid.Rows.Add(
+                    record.Id,
                     record.EmployeeNumber,
                     record.TimestampUtc,
                     record.DeviceId,
                     record.PictureReceived ? "Yes" : "No",
+                    record.PictureStatus,
                     record.CheckinSent ? "Sent" : "Not sent",
                     record.PictureReceived
                         ? record.AttachmentSent ? "Sent" : "Pending / failed"
                         : "Not applicable",
+                    record.AttachmentStatus,
                     record.ERPNextCheckinName ?? "",
                     record.QueueStatus,
-                    record.Error ?? "");
+                    string.Join(" | ", new[] { record.Error, record.PictureError, record.AttachmentError }
+                        .Where(x => !string.IsNullOrWhiteSpace(x))));
             }
         }
 
