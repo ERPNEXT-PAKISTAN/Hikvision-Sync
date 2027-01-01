@@ -764,6 +764,57 @@ public sealed class CoreTests
     }
 
     [Fact]
+    public async Task SQLite_queue_get_by_id_returns_confirmed_checkin_and_photo_state()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"hikvision-selected-row-{Guid.NewGuid():N}.db");
+        try
+        {
+            var queue = new AttendanceQueue(path);
+            await queue.InitializeAsync(CancellationToken.None);
+            var attendance = new AttendanceEvent("10.0.0.1", "1001", DateTimeOffset.UtcNow,
+                "selected-row", "/picture@WEB", TinyPng);
+            var id = await queue.EnqueueAsync(attendance, CancellationToken.None);
+            await queue.MarkCheckinAndAttachmentAsync(id, "EMP-CHECKIN-1", false, CancellationToken.None);
+            var selected = await queue.GetByIdAsync(id, CancellationToken.None);
+            Assert.NotNull(selected);
+            Assert.Equal("EMP-CHECKIN-1", selected.ERPNextCheckinName);
+            Assert.True(selected.CheckinSent);
+            Assert.False(selected.AttachmentSent);
+            Assert.Equal(TinyPng, selected.Attendance.PictureData);
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            if (File.Exists(path)) try { File.Delete(path); } catch (IOException) { }
+        }
+    }
+
+    [Fact]
+    public async Task ERPNext_selected_image_retry_refuses_a_different_existing_checkin()
+    {
+        var uploadCalled = false;
+        var handler = new StubHttpMessageHandler((request, _) =>
+        {
+            if (request.Method == HttpMethod.Post) uploadCalled = true;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"data":{"name":"CHECKIN-1","employee":"OTHER-EMPLOYEE","time":"2027-01-01 09:00:00"}}""", Encoding.UTF8, "application/json")
+            });
+        });
+        var client = new ErpNextClient(new HttpClient(handler));
+        var result = await client.AttachPictureToExistingCheckinAsync(
+            new ErpNextConfiguration { BaseUrl = "https://erp.example.test", TimeZoneId = "Asia/Karachi" },
+            new AttendanceEvent("10.0.0.1", "1001",
+                new DateTimeOffset(2027, 1, 1, 4, 0, 0, TimeSpan.Zero), "selected-photo", PictureData: TinyPng, PictureMimeType: "image/png"),
+            "EMP-0001", "CHECKIN-1", CancellationToken.None);
+        Assert.False(result.Success);
+        Assert.Contains("does not match", result.Error);
+        Assert.False(uploadCalled);
+    }
+
+    [Fact]
     public async Task SQLite_queue_shows_failed_picture_as_waiting_and_does_not_claim_unknown_checkin()
     {
         var path = Path.Combine(Path.GetTempPath(), $"hikvision-status-waiting-{Guid.NewGuid():N}.db");

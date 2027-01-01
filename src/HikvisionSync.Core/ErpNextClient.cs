@@ -377,6 +377,42 @@ public sealed class ErpNextClient : IErpNextClient
             $"HTTP {(int)response.StatusCode}: {detail}");
     }
 
+    public async Task<AttachmentUploadResult> AttachPictureToExistingCheckinAsync(
+        ErpNextConfiguration configuration, AttendanceEvent attendance, string employeeName,
+        string checkinName, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(checkinName))
+            return new AttachmentUploadResult(false, "No confirmed ERPNext Employee Checkin name is stored for this event.");
+        var url = $"api/resource/Employee%20Checkin/{Uri.EscapeDataString(checkinName)}?fields=[\"name\",\"employee\",\"time\"]";
+        using var request = CreateRequest(configuration, HttpMethod.Get, url);
+        using var response = await _httpClient.SendAsync(request, cancellationToken);
+        var body = await response.Content.ReadAsStringAsync(cancellationToken);
+        if (!response.IsSuccessStatusCode)
+            return new AttachmentUploadResult(false,
+                $"Could not verify existing Employee Checkin '{checkinName}': HTTP {(int)response.StatusCode}: {SummarizeErpNextError(body)}");
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            var expectedTime = FormatErpTime(attendance.Timestamp, configuration.TimeZoneId).Replace('T', ' ');
+            var actualTime = document.RootElement.TryGetProperty("data", out var timeData) &&
+                             timeData.TryGetProperty("time", out var timeValue)
+                ? timeValue.GetString()?.Replace('T', ' ').Trim()
+                : null;
+            if (!document.RootElement.TryGetProperty("data", out var data) ||
+                !data.TryGetProperty("name", out var name) || name.GetString() != checkinName ||
+                !data.TryGetProperty("employee", out var employee) || employee.GetString() != employeeName ||
+                string.IsNullOrWhiteSpace(actualTime) || !DateTime.TryParse(actualTime, out var actualDate) ||
+                !DateTime.TryParse(expectedTime, out var expectedDate) || actualDate != expectedDate)
+                return new AttachmentUploadResult(false,
+                    "Stored ERPNext checkin does not match this event's checkin name, employee and timestamp; refusing to attach.");
+        }
+        catch (JsonException)
+        {
+            return new AttachmentUploadResult(false, "ERPNext returned invalid JSON while verifying the existing checkin.");
+        }
+        return await AttachPictureAsync(configuration, checkinName, attendance, cancellationToken);
+    }
+
     private async Task<string?> FindExistingCheckinNameAsync(
         ErpNextConfiguration configuration, string employeeName, string erpTime, CancellationToken cancellationToken)
     {

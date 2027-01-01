@@ -257,6 +257,32 @@ public sealed class AttendanceQueue : IAttendanceQueue
         return result;
     }
 
+    public async Task<QueuedAttendance?> GetByIdAsync(long queueId, CancellationToken cancellationToken)
+    {
+        await using var connection = new SqliteConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+        var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT id,device_id,employee_number,timestamp_utc,source_key,attempt_count,
+                   picture_url,picture_data,event_serial_number,picture_mime_type,picture_filename,device_timestamp,
+                   erpnext_checkin_name,COALESCE(checkin_sent,0),COALESCE(attachment_sent,0)
+            FROM attendance_queue WHERE id=$id
+            """;
+        command.Parameters.AddWithValue("$id", queueId);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken)) return null;
+        var attendance = new AttendanceEvent(reader.GetString(1), reader.GetString(2),
+            DateTimeOffset.Parse(reader.GetString(3), null, System.Globalization.DateTimeStyles.RoundtripKind),
+            reader.GetString(4), reader.IsDBNull(6) ? null : reader.GetString(6),
+            reader.IsDBNull(7) ? null : (byte[])reader.GetValue(7),
+            reader.IsDBNull(8) ? null : reader.GetInt64(8),
+            PictureMimeType: reader.IsDBNull(9) ? null : reader.GetString(9),
+            PictureFileName: reader.IsDBNull(10) ? null : reader.GetString(10),
+            DeviceTimestamp: reader.IsDBNull(11) ? null : DateTimeOffset.Parse(reader.GetString(11)));
+        return new QueuedAttendance(reader.GetInt64(0), attendance, reader.GetInt32(5),
+            reader.IsDBNull(12) ? null : reader.GetString(12), reader.GetInt32(13) != 0, reader.GetInt32(14) != 0);
+    }
+
     public async Task MarkSubmittedAsync(long queueId, CancellationToken cancellationToken)
     {
         await UpdateAsync(queueId, "submitted", null, cancellationToken);

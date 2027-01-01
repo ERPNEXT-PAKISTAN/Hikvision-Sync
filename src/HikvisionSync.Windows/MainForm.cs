@@ -353,11 +353,13 @@ public sealed class MainForm : Form
         retry.Click += async (_, _) => await RetryFailedAsync();
         var retryPictures = new Button { Text = "Retry Failed Images", AutoSize = true };
         retryPictures.Click += async (_, _) => await RetryFailedPicturesAsync();
+        var retrySelectedPicture = new Button { Text = "Retry Selected Image + Attach", AutoSize = true };
+        retrySelectedPicture.Click += async (_, _) => await RetrySelectedImageAsync();
         _syncButton.Click += async (_, _) => await SyncNowAsync();
         var quit = new Button { Text = "Exit application", AutoSize = true };
         quit.Click += (_, _) => ExitApplication();
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };
-        actions.Controls.AddRange([previewPicture, testPicture, retry, retryPictures, _syncButton, quit]);
+        actions.Controls.AddRange([previewPicture, testPicture, retrySelectedPicture, retry, retryPictures, _syncButton, quit]);
         panel.Controls.Add(actions, 0, 6);
         overview.Controls.Add(panel);
         sections.TabPages.Add(overview);
@@ -644,6 +646,87 @@ public sealed class MainForm : Form
         SetStatus("Resetting failed image attempts and retrying original Hikvision event pictures...", StatusKind.Info);
         await _queue.RetryFailedPicturesAsync(CancellationToken.None);
         await SyncNowAsync();
+    }
+
+    private async Task RetrySelectedImageAsync()
+    {
+        if (_queue is null || _errorGrid.CurrentRow is null || !_errorGrid.Columns.Contains("id"))
+        {
+            SetStatus("Select an event row first.", StatusKind.Warning);
+            return;
+        }
+        var id = Convert.ToInt64(_errorGrid.CurrentRow.Cells["id"].Value);
+        var queued = await _queue.GetByIdAsync(id, CancellationToken.None);
+        if (queued is null) { SetStatus("Selected queue event no longer exists.", StatusKind.Error); return; }
+        if (!queued.CheckinSent || string.IsNullOrWhiteSpace(queued.ERPNextCheckinName))
+        {
+            SetStatus("This event has no confirmed ERPNext Employee Checkin. Sync the attendance first.", StatusKind.Warning);
+            return;
+        }
+        if (queued.AttachmentSent)
+        {
+            SetStatus("This event already has a verified image attachment.", StatusKind.Info);
+            return;
+        }
+        var device = _configuration.Devices.FirstOrDefault(x => x.Enabled &&
+            string.Equals(x.Host, queued.Attendance.DeviceId, StringComparison.OrdinalIgnoreCase));
+        if (device is null) { SetStatus("The saved Hikvision device for this event is disabled or missing.", StatusKind.Error); return; }
+
+        SetStatus($"Retrying the selected Hikvision image for {queued.ERPNextCheckinName}...", StatusKind.Info);
+        var imageReceived = queued.Attendance.PictureData is { Length: > 0 };
+        try
+        {
+            var attendance = queued.Attendance;
+            if (attendance.PictureData is not { Length: > 0 })
+            {
+                var hikvision = new HikvisionClient(new HttpClientFactoryStub(),
+                    FindTimeZone(_configuration.ErpNext.TimeZoneId), _configuration.ApiTimeoutSeconds);
+                IReadOnlyList<AttendanceEvent> candidates;
+                if (attendance.EventSerialNumber is { } serial)
+                    candidates = await hikvision.GetAttendanceBySerialAsync(device, serial, CancellationToken.None);
+                else
+                    candidates = await hikvision.GetAttendanceAsync(device, attendance.Timestamp.AddSeconds(-2),
+                        attendance.Timestamp.AddSeconds(2), CancellationToken.None);
+                var matches = candidates.Where(candidate => candidate.EmployeeNumber == attendance.EmployeeNumber &&
+                    (attendance.EventSerialNumber is null || candidate.EventSerialNumber == attendance.EventSerialNumber) &&
+                    Math.Abs((candidate.Timestamp - attendance.Timestamp).TotalSeconds) <= 2).ToArray();
+                if (matches.Length != 1 || string.IsNullOrWhiteSpace(matches[0].PictureUrl))
+                    throw new InvalidOperationException(matches.Length > 1
+                        ? "The device returned multiple records for this event; refusing an ambiguous image."
+                        : "The device no longer returns this exact event with a picture URL.");
+                attendance = matches[0];
+                var picture = await hikvision.GetEventPictureAsync(device, attendance, CancellationToken.None);
+                if (picture is null || !ImageValidator.Validate(picture, out var mimeType))
+                    throw new InvalidDataException("The device did not return a valid image for this event.");
+                var extension = mimeType == "image/png" ? "png" : "jpg";
+                var fileName = $"hikvision-{attendance.Timestamp:yyyyMMdd-HHmmss}.{extension}";
+                await _queue.SavePictureAsync(id, picture, mimeType, fileName, CancellationToken.None);
+                attendance = attendance with { PictureData = picture, PictureMimeType = mimeType, PictureFileName = fileName };
+                imageReceived = true;
+            }
+
+            ReadErpIntoConfiguration();
+            var erpNext = new ErpNextClient(new HttpClient { Timeout = TimeSpan.FromSeconds(_configuration.ApiTimeoutSeconds) });
+            var employee = await erpNext.GetEmployeeByAttendanceIdAsync(_configuration.ErpNext,
+                attendance.EmployeeNumber, CancellationToken.None);
+            if (employee is null) throw new InvalidOperationException($"No active ERPNext employee matches attendance_device_id '{attendance.EmployeeNumber}'.");
+            var upload = await erpNext.AttachPictureToExistingCheckinAsync(_configuration.ErpNext,
+                attendance, employee, queued.ERPNextCheckinName, CancellationToken.None);
+            if (!upload.Success) throw new InvalidOperationException(upload.Error ?? "ERPNext did not verify the attachment.");
+            await _queue.MarkCheckinAndAttachmentAsync(id, queued.ERPNextCheckinName,
+                true, CancellationToken.None);
+            SetStatus($"Image attached to existing ERPNext checkin {queued.ERPNextCheckinName}. No checkin was created.", StatusKind.Success);
+        }
+        catch (Exception exception)
+        {
+            if (imageReceived)
+                await _queue.MarkCheckinAndAttachmentAsync(id, queued.ERPNextCheckinName, false,
+                    CancellationToken.None, ExceptionSummary.Describe(exception));
+            else
+                await _queue.MarkPictureAttemptAsync(id, ExceptionSummary.Describe(exception), CancellationToken.None);
+            SetStatus($"Selected image retry failed: {ExceptionSummary.Describe(exception)}", StatusKind.Error);
+        }
+        finally { await RefreshQueueTablesAsync(); }
     }
 
     private async Task PreviewEventImageAsync()

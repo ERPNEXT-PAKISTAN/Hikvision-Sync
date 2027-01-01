@@ -39,6 +39,9 @@ public interface IErpNextClient
         string employeeName,
         CancellationToken cancellationToken,
         string? logType = null);
+    Task<AttachmentUploadResult> AttachPictureToExistingCheckinAsync(
+        ErpNextConfiguration configuration, AttendanceEvent attendance, string employeeName,
+        string checkinName, CancellationToken cancellationToken);
 }
 
 public interface IAttendanceQueue
@@ -51,6 +54,7 @@ public interface IAttendanceQueue
     Task MarkPictureAttemptAsync(long queueId, string? error, CancellationToken cancellationToken);
     Task RetryFailedPicturesAsync(CancellationToken cancellationToken);
     Task<IReadOnlyList<QueuedAttendance>> GetPendingAsync(int maxCount, CancellationToken cancellationToken);
+    Task<QueuedAttendance?> GetByIdAsync(long queueId, CancellationToken cancellationToken);
     Task MarkSubmittedAsync(long queueId, CancellationToken cancellationToken);
     Task MarkCheckinAndAttachmentAsync(
         long queueId,
@@ -84,7 +88,8 @@ public interface IWindowsStartup
 }
 
 public sealed record DeviceInfo(string Model, string SerialNumber, string Firmware);
-public sealed record QueuedAttendance(long Id, AttendanceEvent Attendance, int AttemptCount);
+public sealed record QueuedAttendance(long Id, AttendanceEvent Attendance, int AttemptCount,
+    string? ERPNextCheckinName = null, bool CheckinSent = false, bool AttachmentSent = false);
 public sealed record PictureRetry(long Id, AttendanceEvent Attendance, int AttemptCount);
 public sealed record ErpNextSubmissionResult(
     bool Success,
