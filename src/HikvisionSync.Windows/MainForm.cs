@@ -657,8 +657,14 @@ public sealed class MainForm : Form
 
     private async Task SyncRangeAsync()
     {
-        if (_engine is null || _syncRunning)
+        if (_engine is null)
             return;
+        if (_syncRunning)
+        {
+            SetStatus("A sync is already running. Please try the historical sync again when it finishes.",
+                StatusKind.Warning);
+            return;
+        }
         var from = new DateTimeOffset(_syncFrom.Value.Date,
             TimeZoneInfo.Local.GetUtcOffset(_syncFrom.Value.Date));
         var to = new DateTimeOffset(_syncTo.Value.Date.AddDays(1).AddTicks(-1),
@@ -831,7 +837,6 @@ public sealed class MainForm : Form
     {
         _syncRunning = true;
         _syncButton.Enabled = false;
-        _backfillButton.Enabled = false;
         _processingRows.Clear();
         _processingGrid.Rows.Clear();
         _processingStatus.Text = "Sync is starting…";
@@ -841,7 +846,6 @@ public sealed class MainForm : Form
     {
         _syncRunning = false;
         _syncButton.Enabled = true;
-        _backfillButton.Enabled = true;
         _processingStatus.Text = "Sync finished. The last run is shown below; run Sync now to start another.";
     }
 
