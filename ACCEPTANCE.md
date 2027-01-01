@@ -24,7 +24,7 @@
 - [ ] Confirm **Retry Selected Image + Attach** re-fetches only the selected event and attaches only to the verified existing ERPNext checkin.
 - [ ] Confirm a mismatched employee, timestamp or checkin name prevents attachment and no new checkin is created.
 - [ ] Confirm **Test Event Picture** uses the selected Status event's saved device without requiring device selection on another tab.
-- [ ] Confirm a user-approved certificate pin accepts only the exact unexpired Hikvision certificate for its device and leaves other device TLS validation unchanged.
+- [ ] Confirm a user-approved certificate pin accepts only the exact Hikvision certificate for its device, including an expired self-signed certificate, and leaves other device TLS validation unchanged.
 - [ ] Confirm pin rejection identifies a missing/mismatched pin or hard certificate-chain failure in the test result.
 
 Automated tests cover parsing, shared client reuse, image validation, queue status and SQLite recovery. They do not replace device and ERPNext checks. No real-device image download or production ERPNext attachment was run for this update.

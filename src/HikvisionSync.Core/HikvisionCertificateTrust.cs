@@ -64,14 +64,14 @@ public static class HikvisionCertificateTrust
             return "no HTTPS certificate fingerprint is trusted for this device; use Read + Trust HTTPS Certificate";
         if (!FingerprintMatches(certificate, configuredFingerprint))
             return $"certificate fingerprint does not match the saved pin (received {ComputeSha256Fingerprint(certificate)})";
-        using var certificate2 = new X509Certificate2(certificate);
-        if (utcNow < certificate2.NotBefore.ToUniversalTime() || utcNow > certificate2.NotAfter.ToUniversalTime())
-            return "the pinned certificate is outside its validity dates";
+        // A manually approved SHA-256 pin is the identity trust anchor for this device.
+        // Camera self-signed certificates are often expired or have an incorrect device clock.
+        // Keep the date visible in the UI, but allow the exact approved certificate.
         var allowedErrors = SslPolicyErrors.RemoteCertificateNameMismatch | SslPolicyErrors.RemoteCertificateChainErrors;
         if ((errors & ~allowedErrors) != 0) return $"TLS reported unsupported certificate errors: {errors}";
         if (errors.HasFlag(SslPolicyErrors.RemoteCertificateChainErrors) && chain is null)
             return "Windows did not provide the certificate chain for validation";
-        var rejectedStatuses = X509ChainStatusFlags.Revoked | X509ChainStatusFlags.NotTimeValid |
+        var rejectedStatuses = X509ChainStatusFlags.Revoked |
                                X509ChainStatusFlags.NotSignatureValid | X509ChainStatusFlags.NotValidForUsage |
                                X509ChainStatusFlags.InvalidBasicConstraints | X509ChainStatusFlags.HasWeakSignature |
                                X509ChainStatusFlags.ExplicitDistrust;

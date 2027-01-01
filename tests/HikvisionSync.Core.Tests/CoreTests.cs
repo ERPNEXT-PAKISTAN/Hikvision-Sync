@@ -104,6 +104,23 @@ public sealed class CoreTests
     }
 
     [Fact]
+    public void Hikvision_explicit_certificate_pin_allows_expired_self_signed_device_certificate()
+    {
+        using var rsa = System.Security.Cryptography.RSA.Create(2048);
+        var request = new System.Security.Cryptography.X509Certificates.CertificateRequest(
+            "CN=Hikvision Device", rsa, System.Security.Cryptography.HashAlgorithmName.SHA256,
+            System.Security.Cryptography.RSASignaturePadding.Pkcs1);
+        using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-60), DateTimeOffset.UtcNow.AddDays(-1));
+        using var chain = new System.Security.Cryptography.X509Certificates.X509Chain();
+        chain.ChainPolicy.RevocationMode = System.Security.Cryptography.X509Certificates.X509RevocationMode.NoCheck;
+        _ = chain.Build(certificate);
+        var errors = System.Net.Security.SslPolicyErrors.RemoteCertificateNameMismatch |
+                     System.Net.Security.SslPolicyErrors.RemoteCertificateChainErrors;
+        Assert.Null(HikvisionCertificateTrust.GetDevicePinRejectionReason(certificate, chain, errors,
+            HikvisionCertificateTrust.ComputeSha256Fingerprint(certificate), DateTime.UtcNow));
+    }
+
+    [Fact]
     public async Task Hikvision_picture_download_uses_exact_same_device_event_url()
     {
         string? requested = null;

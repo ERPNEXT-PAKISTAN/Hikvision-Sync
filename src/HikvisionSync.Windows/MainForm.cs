@@ -499,7 +499,12 @@ public sealed class MainForm : Form
         {
             SetStatus($"Reading the HTTPS certificate from {host} (no credentials are sent)...", StatusKind.Info);
             var certificate = await HikvisionCertificateTrust.ReadHttpsCertificateAsync(host, CancellationToken.None);
-            var prompt = $"Device: {host}\r\nSubject: {certificate.Subject}\r\nIssuer: {certificate.Issuer}\r\nValid through (UTC): {certificate.NotAfterUtc:yyyy-MM-dd HH:mm:ss}\r\nSHA-256: {certificate.Sha256Fingerprint}\r\n\r\nTrust only this exact certificate for this saved device? Verify the fingerprint against the camera's certificate details before trusting it.";
+            var now = DateTime.UtcNow;
+            var outsideDates = now < certificate.NotBeforeUtc || now > certificate.NotAfterUtc;
+            var dateWarning = outsideDates
+                ? "WARNING: This certificate is outside its validity dates. A matching SHA-256 pin still identifies this exact certificate, but verify it directly on the camera before trusting it.\r\n\r\n"
+                : "";
+            var prompt = $"{dateWarning}Device: {host}\r\nSubject: {certificate.Subject}\r\nIssuer: {certificate.Issuer}\r\nValid from (UTC): {certificate.NotBeforeUtc:yyyy-MM-dd HH:mm:ss}\r\nValid through (UTC): {certificate.NotAfterUtc:yyyy-MM-dd HH:mm:ss}\r\nSHA-256: {certificate.Sha256Fingerprint}\r\n\r\nTrust only this exact certificate for this saved device? Verify the fingerprint against the camera's certificate details before trusting it.";
             if (MessageBox.Show(prompt, "Trust Hikvision HTTPS Certificate", MessageBoxButtons.YesNo,
                     MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
             {

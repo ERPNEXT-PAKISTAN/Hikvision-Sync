@@ -1,6 +1,6 @@
 # Hikvision Sync Manager
 
-Development version: **2.8.5** (accept a matching, user-pinned unexpired camera certificate and explain rejected pins).
+Development version: **2.8.6** (accept the exact user-pinned camera certificate even when its dates are expired).
 
 Windows application for syncing Hikvision attendance records directly to ERPNext
 `Employee Checkin` records. Employees are identified automatically using ERPNext
@@ -98,9 +98,9 @@ It never creates a checkin. **Test Event Picture** also uses the selected Status
 device automatically and shows that row's full picture URL. HTTPS uses normal certificate validation.
 If the camera has a self-signed certificate or a certificate issued to another hostname, open **Devices**,
 click **Read + Trust HTTPS Certificate**, verify the displayed certificate fingerprint against the camera,
-and confirm. The application then accepts only that exact, unexpired certificate for this saved device;
-it rejects a changed pin, expired certificate, or revoked/invalid certificate and reports the rejection reason.
-all other devices continue using normal certificate validation.
+and confirm. The application then accepts only that exact pinned certificate for this saved device. The
+trust prompt displays its validity dates and warns if they are expired. A changed pin or revoked/invalid
+certificate is still rejected with a clear reason; all other devices use normal certificate validation.
 HCNetSDK selection is visible for diagnostics, but this build does not bundle Hikvision's proprietary
 runtime; use ISAPI unless you separately install a compatible official SDK runtime.
 
@@ -158,8 +158,8 @@ events that provide a picture URL or valid embedded picture data, the app uses t
 reference and stores validated JPEG or PNG bytes in the SQLite queue. Picture URLs are resolved
 against the configured device and must point to that same host. The URL is kept intact, including
 device suffixes such as `@WEB...`. Camera snapshot endpoints are never used as attendance image
-fallbacks. Redirects are disabled for device requests, and standard HTTPS certificate validation
-remains enabled. Image responses are limited to 10 MB and 20 megapixels, checked against the
+fallbacks. Redirects are disabled for device requests. Standard HTTPS validation remains enabled unless
+the user explicitly pins that device's certificate. Image responses are limited to 10 MB and 20 megapixels, checked against the
 declared MIME type, and fully decoded as JPEG or PNG before they are queued. ERPNext receives the
 matching image MIME type and extension as a private File attached to the matching Employee Checkin.
 A picture download error does not stop the attendance event from queuing.
