@@ -20,6 +20,7 @@
 - [ ] Confirm `checkin_sent` is false when ERPNext did not return a confirmed Employee Checkin name.
 - [ ] Confirm **Test Event Picture** shows serial, timestamp, URL, result, size/dimensions and validated preview.
 - [ ] Confirm the optional SDK path reports a missing vendor runtime without stopping ISAPI operation.
+- [ ] Confirm image TLS errors include the inner certificate/handshake reason and the sync summary counts picture retries separately from ERPNext failures.
 
 Automated tests cover parsing, shared client reuse, image validation, queue status and SQLite recovery. They do not replace device and ERPNext checks. No real-device image download or production ERPNext attachment was run for this update.
 

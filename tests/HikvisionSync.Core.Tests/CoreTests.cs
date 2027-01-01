@@ -60,6 +60,16 @@ public sealed class CoreTests
     }
 
     [Fact]
+    public void Exception_summary_includes_inner_TLS_reason()
+    {
+        var exception = new HttpRequestException("The SSL connection could not be established.",
+            new System.Security.Authentication.AuthenticationException("Remote certificate name mismatch."));
+        var detail = ExceptionSummary.Describe(exception);
+        Assert.Contains("SSL connection", detail);
+        Assert.Contains("Remote certificate name mismatch", detail);
+    }
+
+    [Fact]
     public async Task Hikvision_picture_download_uses_exact_same_device_event_url()
     {
         string? requested = null;

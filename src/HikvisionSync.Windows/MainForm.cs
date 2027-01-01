@@ -613,7 +613,8 @@ public sealed class MainForm : Form
                 progress: progress);
             var kind = result.Failed > 0 ? StatusKind.Warning : StatusKind.Success;
             SetStatus($"SYNC COMPLETE - Retrieved {result.Retrieved}, queued {result.Queued}, " +
-                      $"submitted {result.Submitted}, failed {result.Failed}.", kind);
+                      $"submitted {result.Submitted}, ERPNext failed {result.Failed}, " +
+                      $"picture retries failed {result.PictureFailures}.", kind);
             await RefreshStatusAsync(result);
         }
         catch (Exception exception)
@@ -718,7 +719,7 @@ public sealed class MainForm : Form
             }
             catch (Exception error)
             {
-                result = $"ISAPI picture download failed: {error.Message}";
+                result = $"ISAPI picture download failed: {ExceptionSummary.Describe(error)}";
                 if (error is HttpRequestException { StatusCode: System.Net.HttpStatusCode.NotFound } && attendance.EventSerialNumber is { } serial)
                 {
                     try
@@ -732,7 +733,7 @@ public sealed class MainForm : Form
                         }
                         else result += exact.Length == 0 ? " Serial refresh did not return the same event." : " Serial refresh was ambiguous.";
                     }
-                    catch (Exception refreshError) { result += $" Serial refresh failed: {refreshError.Message}"; }
+                    catch (Exception refreshError) { result += $" Serial refresh failed: {ExceptionSummary.Describe(refreshError)}"; }
                 }
             }
             var detail = $"Device: {device.Host}\r\nEvent serial: {attendance.EventSerialNumber?.ToString() ?? "not supplied"}\r\nEmployee: {attendance.EmployeeNumber}\r\nTimestamp: {attendance.DeviceTimestamp?.ToString("O") ?? attendance.Timestamp.ToString("O")}\r\nPicture URL: {attendance.PictureUrl}\r\nMethod: {device.PictureRetrievalMethod}\r\nResult: {result}";

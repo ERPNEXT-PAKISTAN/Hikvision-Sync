@@ -1,6 +1,6 @@
 # Hikvision Sync Manager
 
-Development version: **2.8.0** (reuse device sessions and recover event pictures by serial number).
+Development version: **2.8.1** (show full image TLS errors and separate image retries from ERPNext failures).
 
 Windows application for syncing Hikvision attendance records directly to ERPNext
 `Employee Checkin` records. Employees are identified automatically using ERPNext

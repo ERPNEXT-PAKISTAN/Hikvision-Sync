@@ -25,6 +25,13 @@ public sealed class SynchronizationEngine
         await _queue.InitializeAsync(cancellationToken);
         var retrieved = 0;
         var queued = 0;
+        var pictureFailures = 0;
+
+        async Task RecordPictureFailureAsync(long id, string error, CancellationToken token)
+        {
+            pictureFailures++;
+            await _queue.MarkPictureAttemptAsync(id, error, token);
+        }
 
         var start = from ?? DateTimeOffset.UtcNow.AddDays(-configuration.LookbackDays);
         var end = to ?? DateTimeOffset.UtcNow;
@@ -95,7 +102,7 @@ public sealed class SynchronizationEngine
                                         if (refreshedPicture is not null && ImageValidator.Validate(refreshedPicture, out var refreshedMime))
                                             await _queue.SavePictureAsync(queueId, refreshedPicture, refreshedMime,
                                                 $"hikvision-{attendance.Timestamp:yyyyMMdd-HHmmss}.{(refreshedMime == "image/png" ? "png" : "jpg")}", token);
-                                        else await _queue.MarkPictureAttemptAsync(queueId, "Refreshed event returned no valid image.", token);
+                                        else await RecordPictureFailureAsync(queueId, "Refreshed event returned no valid image.", token);
                                         continue;
                                     }
                                     exception = new HttpRequestException(match.Length == 0
@@ -105,7 +112,7 @@ public sealed class SynchronizationEngine
                                 catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
                                 catch (Exception refreshError) { exception = new HttpRequestException($"Picture URL returned 404; exact serial refresh failed: {refreshError.Message}", exception); }
                             }
-                            await _queue.MarkPictureAttemptAsync(queueId, exception.Message, token);
+                            await RecordPictureFailureAsync(queueId, ExceptionSummary.Describe(exception), token);
                         }
                     }
                 }, cancellationToken);
@@ -238,7 +245,7 @@ public sealed class SynchronizationEngine
                         Math.Abs((candidate.Timestamp - retry.Attendance.Timestamp).TotalSeconds) <= 2).ToArray();
                     if (matchingEvents.Length != 1 || string.IsNullOrWhiteSpace(matchingEvents[0].PictureUrl))
                     {
-                        await _queue.MarkPictureAttemptAsync(retry.Id,
+                        await RecordPictureFailureAsync(retry.Id,
                             matchingEvents.Length > 1
                                 ? "More than one device event matched the original photo recovery key; refusing an ambiguous picture."
                                 : "The original event or its picture URL is no longer available on the device.", cancellationToken);
@@ -247,7 +254,7 @@ public sealed class SynchronizationEngine
                     var picture = await _hikvision.GetEventPictureAsync(device, matchingEvents[0], cancellationToken);
                     if (picture is null || !ImageValidator.Validate(picture, out var mimeType))
                     {
-                        await _queue.MarkPictureAttemptAsync(retry.Id,
+                        await RecordPictureFailureAsync(retry.Id,
                             "The device did not return a valid picture for the original event.", cancellationToken);
                         continue;
                     }
@@ -257,12 +264,12 @@ public sealed class SynchronizationEngine
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
                 catch (Exception exception)
                 {
-                    await _queue.MarkPictureAttemptAsync(retry.Id, exception.Message, cancellationToken);
+                    await RecordPictureFailureAsync(retry.Id, ExceptionSummary.Describe(exception), cancellationToken);
                 }
             }
         }
 
-        return new SyncResult(retrieved, queued, submitted, failed);
+        return new SyncResult(retrieved, queued, submitted, failed, pictureFailures);
     }
 
     private static bool IsPermanentFailure(string? error)

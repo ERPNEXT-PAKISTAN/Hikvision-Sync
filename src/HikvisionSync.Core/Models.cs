@@ -70,7 +70,18 @@ public sealed record AttendanceEvent(
     string? AttendanceStatus = null,
     DateTimeOffset? DeviceTimestamp = null);
 
-public sealed record SyncResult(int Retrieved, int Queued, int Submitted, int Failed);
+public sealed record SyncResult(int Retrieved, int Queued, int Submitted, int Failed, int PictureFailures = 0);
+
+public static class ExceptionSummary
+{
+    public static string Describe(Exception exception)
+    {
+        var parts = new List<string>();
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+            parts.Add($"{current.GetType().Name}: {current.Message}");
+        return string.Join(" -> ", parts);
+    }
+}
 
 public sealed record SyncProgress(
     string Side,
