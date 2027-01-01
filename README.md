@@ -1,6 +1,6 @@
 # Hikvision Sync Manager
 
-Development version: **2.7.2** (historical sync button stays available during an automatic sync).
+Development version: **2.7.3** (request Hikvision event pictures explicitly).
 
 Windows application for syncing Hikvision attendance records directly to ERPNext
 `Employee Checkin` records. Employees are identified automatically using ERPNext
@@ -149,7 +149,7 @@ Failed Images** resets the image retry limit. If the picture was overwritten or 
 available from the device, retries stop and status shows the last error. Events without an image
 still synchronize attendance.
 
-Version 2.7.2 keeps the historical sync button available while an automatic sync is running and explains when it can start. Version 2.7.1 added separate Status sections for the live processing steps and blocked attendance events. Version 2.7.0 added columns through SQLite `ALTER TABLE` migrations. Existing queue records,
+Version 2.7.3 explicitly requests event picture URLs from Hikvision with `picEnable=true`. Version 2.7.2 keeps the historical sync button available while an automatic sync is running and explains when it can start. Version 2.7.1 added separate Status sections for the live processing steps and blocked attendance events. Version 2.7.0 added columns through SQLite `ALTER TABLE` migrations. Existing queue records,
 configuration, and v2.6.0 event source keys remain intact. Picture bytes stay in SQLite after upload.
 The exact device timestamp (including its UTC offset) is retained alongside the UTC queue timestamp.
 

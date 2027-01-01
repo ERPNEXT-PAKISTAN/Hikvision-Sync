@@ -113,6 +113,7 @@ public sealed class CoreTests
                 var condition = payload.RootElement.GetProperty("AcsEventCond");
                 searchIds.Add(condition.GetProperty("searchID").GetString()!);
                 positions.Add(condition.GetProperty("searchResultPosition").GetInt32());
+                Assert.True(condition.GetProperty("picEnable").GetBoolean());
                 var position = positions[^1];
                 var count = position == 0 ? 30 : 1;
                 var events = Enumerable.Range(position + 1, count).Select(i =>

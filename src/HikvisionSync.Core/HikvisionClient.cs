@@ -66,6 +66,7 @@ public sealed class HikvisionClient : IHikvisionClient
                     maxResults = pageSize,
                     major = 5,
                     minor = 75,
+                    picEnable = true,
                     startTime = startText,
                     endTime = endText
                 }
