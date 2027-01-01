@@ -767,11 +767,21 @@ public sealed class MainForm : Form
 
     private async Task TestEventPictureAsync()
     {
-        var device = _deviceList.SelectedIndex >= 0 && _deviceList.SelectedIndex < _configuration.Devices.Count
-            ? _configuration.Devices[_deviceList.SelectedIndex] : ReadDevice();
-        if (string.IsNullOrWhiteSpace(device.Host) || string.IsNullOrWhiteSpace(device.Username))
+        QueuedAttendance? selectedEvent = null;
+        if (_errorGrid.CurrentRow is not null && _errorGrid.Columns.Contains("id") &&
+            long.TryParse(Convert.ToString(_errorGrid.CurrentRow.Cells["id"].Value), out var queueId))
+            selectedEvent = await _queue.GetByIdAsync(queueId, CancellationToken.None);
+
+        DeviceConfiguration? device = selectedEvent is not null
+            ? _configuration.Devices.FirstOrDefault(x => string.Equals(x.Host, selectedEvent.Attendance.DeviceId, StringComparison.OrdinalIgnoreCase))
+            : _deviceList.SelectedIndex >= 0 && _deviceList.SelectedIndex < _configuration.Devices.Count
+                ? _configuration.Devices[_deviceList.SelectedIndex]
+                : _configuration.Devices.Where(x => x.Enabled).Take(2).Count() == 1
+                    ? _configuration.Devices.First(x => x.Enabled)
+                    : ReadDevice();
+        if (device is null || string.IsNullOrWhiteSpace(device.Host) || string.IsNullOrWhiteSpace(device.Username))
         {
-            SetStatus("Select a saved device or enter its connection details first.", StatusKind.Warning);
+            SetStatus("Select an event row, or select/enter a saved device on the Devices tab.", StatusKind.Warning);
             return;
         }
         if (device.PictureRetrievalMethod == PictureRetrievalMethod.HcNetSdk)
@@ -784,12 +794,16 @@ public sealed class MainForm : Form
         try
         {
             var client = new HikvisionClient(new HttpClientFactoryStub(), FindTimeZone(device.TimeZoneId), _configuration.ApiTimeoutSeconds);
-            var end = DateTimeOffset.Now;
-            var events = await client.GetAttendanceAsync(device, end.AddDays(-1), end, CancellationToken.None);
-            var attendance = events.OrderByDescending(x => x.Timestamp).FirstOrDefault(x => !string.IsNullOrWhiteSpace(x.PictureUrl));
+            AttendanceEvent? attendance = selectedEvent?.Attendance;
             if (attendance is null)
             {
-                MessageBox.Show("No event with a pictureURL was returned in the last 24 hours. The event-search request itself succeeded.",
+                var end = DateTimeOffset.Now;
+                var events = await client.GetAttendanceAsync(device, end.AddDays(-1), end, CancellationToken.None);
+                attendance = events.OrderByDescending(x => x.Timestamp).FirstOrDefault(x => !string.IsNullOrWhiteSpace(x.PictureUrl));
+            }
+            if (attendance is null)
+            {
+                MessageBox.Show("No event with a pictureURL was found for the selected event or in the last 24 hours.",
                     "Test Event Picture", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }

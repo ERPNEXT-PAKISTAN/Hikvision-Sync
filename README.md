@@ -1,6 +1,6 @@
 # Hikvision Sync Manager
 
-Development version: **2.8.2** (retry a selected event image and attach to its confirmed checkin).
+Development version: **2.8.3** (test the selected event using its saved device automatically).
 
 Windows application for syncing Hikvision attendance records directly to ERPNext
 `Employee Checkin` records. Employees are identified automatically using ERPNext
@@ -94,7 +94,8 @@ for the image and **Waiting for Image** for its ERPNext attachment. **Retry Fail
 image retrieval and cannot create another Employee Checkin. To retry one row, select it in **Status → Overview**
 and choose **Retry Selected Image + Attach**. This action requires an existing confirmed checkin, rechecks
 the event identity, verifies the ERPNext checkin's employee and time, then attaches the image to that record.
-It never creates a checkin. HTTPS uses normal certificate validation.
+It never creates a checkin. **Test Event Picture** also uses the selected Status row to select its saved
+device automatically and shows that row's full picture URL. HTTPS uses normal certificate validation.
 HCNetSDK selection is visible for diagnostics, but this build does not bundle Hikvision's proprietary
 runtime; use ISAPI unless you separately install a compatible official SDK runtime.
 
