@@ -1,6 +1,6 @@
 # Hikvision Sync Manager
 
-Development version: **2.8.6** (accept the exact user-pinned camera certificate even when its dates are expired).
+Development version: **2.8.7** (retry temporary Hikvision picture-service errors such as HTTP 503).
 
 Windows application for syncing Hikvision attendance records directly to ERPNext
 `Employee Checkin` records. Employees are identified automatically using ERPNext
@@ -171,6 +171,11 @@ refreshed picture URL. A recovered image is attached to the existing Employee Ch
 Failed Images** resets the image retry limit. If the picture was overwritten or is no longer
 available from the device, retries stop and status shows the last error. Events without an image
 still synchronize attendance.
+
+The picture request itself also retries HTTP 429, 502, 503, and 504 responses up to three times,
+honoring the device's `Retry-After` header when present. This handles brief device overload; a
+persistent 503 remains visible as an image failure and requires checking the device's event-picture
+service and storage.
 
 Version 2.7.3 explicitly requests event picture URLs from Hikvision with `picEnable=true`. Version 2.7.2 keeps the historical sync button available while an automatic sync is running and explains when it can start. Version 2.7.1 added separate Status sections for the live processing steps and blocked attendance events. Version 2.7.0 added columns through SQLite `ALTER TABLE` migrations. Existing queue records,
 configuration, and v2.6.0 event source keys remain intact. Picture bytes stay in SQLite after upload.

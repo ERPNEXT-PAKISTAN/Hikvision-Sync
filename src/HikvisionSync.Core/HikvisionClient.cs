@@ -142,11 +142,25 @@ public sealed class HikvisionClient : IHikvisionClient
             throw new HttpRequestException("The Hikvision picture URL does not use the configured device port.");
         async Task<HttpResponseMessage> GetPictureResponseAsync(Uri uri)
         {
-            _certificateRejections.TryRemove(device.Id, out _);
-            try { return await http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken); }
-            catch (HttpRequestException exception) when (_certificateRejections.TryRemove(device.Id, out var reason))
+            for (var attempt = 0; ; attempt++)
             {
-                throw new HttpRequestException($"HTTPS certificate rejected for {uri.Authority}: {reason}", exception, exception.StatusCode);
+                _certificateRejections.TryRemove(device.Id, out _);
+                HttpResponseMessage response;
+                try { response = await http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken); }
+                catch (HttpRequestException exception) when (_certificateRejections.TryRemove(device.Id, out var reason))
+                {
+                    throw new HttpRequestException($"HTTPS certificate rejected for {uri.Authority}: {reason}", exception, exception.StatusCode);
+                }
+
+                // Hikvision can briefly return 503 while its event-picture service is busy.
+                // Retry only transient overload/rate-limit responses, and keep the attempts bounded.
+                if (attempt >= 3 || response.StatusCode is not (HttpStatusCode.ServiceUnavailable or
+                        HttpStatusCode.BadGateway or HttpStatusCode.GatewayTimeout or (HttpStatusCode)429))
+                    return response;
+
+                var delay = GetPictureRetryDelay(response, attempt);
+                response.Dispose();
+                await Task.Delay(delay, cancellationToken);
             }
         }
 
@@ -184,6 +198,15 @@ public sealed class HikvisionClient : IHikvisionClient
             throw new InvalidDataException($"Hikvision picture content type '{declared}' does not match {actualMime} data.");
         return bytes;
         }
+    }
+
+    private static TimeSpan GetPictureRetryDelay(HttpResponseMessage response, int attempt)
+    {
+        var retryAfter = response.Headers.RetryAfter;
+        var requestedDelay = retryAfter?.Delta ?? (retryAfter?.Date is { } retryDate
+            ? retryDate - DateTimeOffset.UtcNow
+            : TimeSpan.FromSeconds(1 << attempt));
+        return TimeSpan.FromSeconds(Math.Clamp(requestedDelay.TotalSeconds, 0.25, 10));
     }
 
     private HttpClient CreateClient(DeviceConfiguration device)

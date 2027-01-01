@@ -188,6 +188,32 @@ public sealed class CoreTests
     }
 
     [Fact]
+    public async Task Hikvision_picture_503_retries_transient_device_busy_response()
+    {
+        var requests = 0;
+        var client = new HikvisionClient(new TestHttpClientFactory(), TimeZoneInfo.Utc,
+            handlerFactory: _ => new StubHttpMessageHandler((_, _) =>
+            {
+                requests++;
+                if (requests < 3)
+                {
+                    var unavailable = new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+                    unavailable.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(
+                        TimeSpan.FromMilliseconds(1));
+                    return Task.FromResult(unavailable);
+                }
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                { Content = new ByteArrayContent(TinyPng) { Headers = { ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("image/png") } } });
+            }));
+        var device = new DeviceConfiguration { Host = "192.0.2.10" };
+        var attendance = new AttendanceEvent(device.Host, "1001", DateTimeOffset.UtcNow, "busy-device",
+            "http://192.0.2.10/LOCALS/pic/event.jpeg@WEB0001");
+
+        Assert.Equal(TinyPng, await client.GetEventPictureAsync(device, attendance, CancellationToken.None));
+        Assert.Equal(3, requests);
+    }
+
+    [Fact]
     public async Task Hikvision_https_device_configuration_uses_secure_version_of_http_picture_reference()
     {
         string? requested = null;

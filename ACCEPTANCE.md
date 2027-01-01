@@ -1,5 +1,11 @@
 # Windows Acceptance Checklist
 
+## Version 2.8.7 temporary HTTP response recovery
+
+- [ ] Verify a temporary HTTP 503 from the device picture URL retries and succeeds when the device recovers.
+- [ ] Verify a persistent HTTP 503 is recorded as an image retrieval failure and does not block attendance sync.
+- [ ] Verify the app honors a device `Retry-After` header, with a bounded delay.
+
 ## Version 2.8.0 event picture checks
 
 - [ ] Confirm the DS-K1T341AMF returns `pictureURL`, `picturesNumber`, and `serialNo` for a captured event.
