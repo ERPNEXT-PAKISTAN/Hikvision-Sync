@@ -64,6 +64,20 @@ public sealed class AttendanceQueue : IAttendanceQueue
             await EnsureColumnAsync(connection, "attendance_queue", "device_timestamp", "TEXT");
             await EnsureColumnAsync(connection, "attendance_queue", "attachment_attempt_count", "INTEGER NOT NULL DEFAULT 0");
             await EnsureColumnAsync(connection, "attendance_queue", "last_attachment_error", "TEXT");
+            command = connection.CreateCommand();
+            command.CommandText = """
+                UPDATE attendance_queue
+                SET attachment_sent=0,
+                    last_attachment_error=COALESCE(last_attachment_error,
+                      'Previous attachment state was reconciled because the local image or confirmed checkin name is missing.')
+                WHERE COALESCE(attachment_sent,0)=1
+                  AND (picture_data IS NULL OR erpnext_checkin_name IS NULL);
+                UPDATE attendance_queue
+                SET checkin_sent=0,status='pending',
+                    last_error=COALESCE(last_error,'Previous checkin state had no confirmed ERPNext document name; queued for safe duplicate-aware recovery.')
+                WHERE COALESCE(checkin_sent,0)=1 AND erpnext_checkin_name IS NULL;
+                """;
+            await command.ExecuteNonQueryAsync(cancellationToken);
         }
         finally { _gate.Release(); }
     }
@@ -260,8 +274,8 @@ public sealed class AttendanceQueue : IAttendanceQueue
         var command = connection.CreateCommand();
         command.CommandText = """
             UPDATE attendance_queue
-            SET checkin_sent=1,
-                attachment_sent=$attachment,
+            SET checkin_sent=CASE WHEN $checkin IS NOT NULL THEN 1 ELSE COALESCE(checkin_sent,0) END,
+                attachment_sent=CASE WHEN $checkin IS NOT NULL THEN $attachment ELSE COALESCE(attachment_sent,0) END,
                 last_attachment_error=$attachment_error,
                 attachment_attempt_count=CASE WHEN $attachment=0 AND picture_data IS NOT NULL
                                               THEN COALESCE(attachment_attempt_count,0)+1
@@ -415,9 +429,10 @@ public sealed class AttendanceQueue : IAttendanceQueue
                    COALESCE(last_error,''),
                    CASE WHEN picture_data IS NOT NULL AND length(picture_data)>0 THEN 'Received'
                         WHEN picture_url IS NULL THEN 'Not Available'
-                        WHEN COALESCE(picture_attempt_count,0)>=10 THEN 'Failed' ELSE 'Pending' END,
+                        WHEN COALESCE(picture_attempt_count,0)>=10 THEN 'Failed' ELSE 'Pending Retry' END,
                    COALESCE(last_picture_error,''),
-                   CASE WHEN picture_data IS NULL THEN 'Not Required'
+                   CASE WHEN picture_data IS NULL AND picture_url IS NOT NULL THEN 'Waiting for Image'
+                        WHEN picture_data IS NULL THEN 'Not Required'
                         WHEN COALESCE(attachment_sent,0)=1 THEN 'Verified'
                         WHEN last_attachment_error IS NOT NULL AND COALESCE(attachment_attempt_count,0)>=10 THEN 'Failed'
                         ELSE 'Pending' END

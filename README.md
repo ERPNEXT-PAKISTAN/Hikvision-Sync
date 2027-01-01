@@ -1,6 +1,6 @@
 # Hikvision Sync Manager
 
-Development version: **2.7.3** (request Hikvision event pictures explicitly).
+Development version: **2.8.0** (reuse device sessions and recover event pictures by serial number).
 
 Windows application for syncing Hikvision attendance records directly to ERPNext
 `Employee Checkin` records. Employees are identified automatically using ERPNext
@@ -80,6 +80,20 @@ Open **Devices** in the application:
 2. Enter the Hikvision ISAPI username.
 3. Enter the Hikvision password.
 4. Click **Test and Save Device**.
+
+For event images, leave **Event picture retrieval** on **Automatic (shared ISAPI session)**.
+This keeps event search and event-picture requests on the same authenticated HTTP client. **ISAPI direct**
+is available for comparison. The **Test Event Picture** button searches recent events, displays the exact
+picture URL and event serial, attempts the image request, and verifies/ previews returned image bytes.
+When an image URL returns HTTP 404, the app checks the exact path over HTTPS with normal certificate
+validation. If it still fails and a serial is available, the app asks the device for that serial again
+and only retries if employee number, serial and timestamp still identify the same event.
+
+If a picture still fails, attendance is queued and submitted independently. Status reports **Pending Retry**
+for the image and **Waiting for Image** for its ERPNext attachment. **Retry Failed Images** only retries
+image retrieval and cannot create another Employee Checkin. HTTPS uses normal certificate validation.
+HCNetSDK selection is visible for diagnostics, but this build does not bundle Hikvision's proprietary
+runtime; use ISAPI unless you separately install a compatible official SDK runtime.
 
 Connection status appears at the bottom of the window:
 

@@ -45,95 +45,79 @@ public sealed class SynchronizationEngine
                 0, 0, "Connecting to device"));
             try
             {
-                var events = await _hikvision.GetAttendanceAsync(device, deviceStart, end, cancellationToken);
-                retrieved += events.Count;
-                progress?.Report(new SyncProgress("Hikvision", device.Host, "Received",
-                    events.Count, events.Count, $"{events.Count} attendance event(s) received"));
-                foreach (var attendance in events)
+                DateTimeOffset? latest = null;
+                await _hikvision.GetAttendancePagesAsync(device, deviceStart, end, async (events, token) =>
                 {
-                    var queueId = await _queue.EnqueueAsync(attendance, cancellationToken);
-                    queued++;
-                    if (configuration.CaptureEventPictures && attendance.PictureData is { Length: > 0 } embedded &&
-                        ImageValidator.Validate(embedded, out var embeddedMime))
+                    retrieved += events.Count;
+                    var pageQueueIds = new List<(long Id, AttendanceEvent Event)>();
+                    foreach (var attendance in events)
                     {
-                        var embeddedExtension = embeddedMime == "image/png" ? "png" : "jpg";
-                        await _queue.SavePictureAsync(queueId, embedded, embeddedMime,
-                            $"hikvision-{attendance.Timestamp:yyyyMMdd-HHmmss}.{embeddedExtension}", cancellationToken);
+                        var queueId = await _queue.EnqueueAsync(attendance, token);
+                        queued++;
+                        pageQueueIds.Add((queueId, attendance));
+                        if (latest is null || attendance.Timestamp > latest) latest = attendance.Timestamp;
                     }
-                    else if (configuration.CaptureEventPictures)
+                    // Persist a complete page before any photo I/O so attendance is never held behind image failures.
+                    progress?.Report(new SyncProgress("Hikvision", device.Host, "Received", retrieved, 0,
+                        $"{retrieved} attendance event(s) received; downloading this page's event pictures"));
+                    if (!configuration.CaptureEventPictures || device.PictureRetrievalMethod == PictureRetrievalMethod.Disabled) return;
+                    foreach (var (queueId, attendance) in pageQueueIds)
                     {
+                        if (attendance.PictureData is { Length: > 0 } embedded && ImageValidator.Validate(embedded, out var embeddedMime))
+                        {
+                            var extension = embeddedMime == "image/png" ? "png" : "jpg";
+                            await _queue.SavePictureAsync(queueId, embedded, embeddedMime,
+                                $"hikvision-{attendance.Timestamp:yyyyMMdd-HHmmss}.{extension}", token);
+                            continue;
+                        }
                         if (string.IsNullOrWhiteSpace(attendance.PictureUrl)) continue;
                         try
                         {
-                            var picture = await _hikvision.GetEventPictureAsync(device, attendance, cancellationToken);
+                            var picture = await _hikvision.GetEventPictureAsync(device, attendance, token);
                             if (picture is not null && ImageValidator.Validate(picture, out var mimeType))
-                            {
-                                var extension = mimeType == "image/png" ? "png" : "jpg";
                                 await _queue.SavePictureAsync(queueId, picture, mimeType,
-                                    $"hikvision-{attendance.Timestamp:yyyyMMdd-HHmmss}.{extension}", cancellationToken);
-                            }
+                                    $"hikvision-{attendance.Timestamp:yyyyMMdd-HHmmss}.{(mimeType == "image/png" ? "png" : "jpg")}", token);
                         }
-                        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+                        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
                         catch (Exception exception)
                         {
-                            await _queue.MarkPictureAttemptAsync(queueId, exception.Message, cancellationToken);
+                            if (exception is HttpRequestException { StatusCode: System.Net.HttpStatusCode.NotFound } && attendance.EventSerialNumber is { } serial)
+                            {
+                                try
+                                {
+                                    var refreshed = await _hikvision.GetAttendanceBySerialAsync(device, serial, token);
+                                    var match = refreshed.Where(candidate => candidate.EventSerialNumber == serial &&
+                                        candidate.EmployeeNumber == attendance.EmployeeNumber &&
+                                        candidate.Timestamp == attendance.Timestamp).ToArray();
+                                    if (match.Length == 1 && !string.IsNullOrWhiteSpace(match[0].PictureUrl))
+                                    {
+                                        var refreshedPicture = await _hikvision.GetEventPictureAsync(device, match[0], token);
+                                        if (refreshedPicture is not null && ImageValidator.Validate(refreshedPicture, out var refreshedMime))
+                                            await _queue.SavePictureAsync(queueId, refreshedPicture, refreshedMime,
+                                                $"hikvision-{attendance.Timestamp:yyyyMMdd-HHmmss}.{(refreshedMime == "image/png" ? "png" : "jpg")}", token);
+                                        else await _queue.MarkPictureAttemptAsync(queueId, "Refreshed event returned no valid image.", token);
+                                        continue;
+                                    }
+                                    exception = new HttpRequestException(match.Length == 0
+                                        ? $"Picture URL returned 404 and serial {serial} refresh did not return the same employee and timestamp."
+                                        : $"Picture URL returned 404 and serial {serial} refresh was ambiguous.", exception);
+                                }
+                                catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                                catch (Exception refreshError) { exception = new HttpRequestException($"Picture URL returned 404; exact serial refresh failed: {refreshError.Message}", exception); }
+                            }
+                            await _queue.MarkPictureAttemptAsync(queueId, exception.Message, token);
                         }
                     }
-                }
-                if (from is null && events.Count > 0)
+                }, cancellationToken);
+                if (from is null && latest.HasValue)
                 {
-                    var latest = events.Max(x => x.Timestamp);
-                    await _queue.SetDeviceCursorAsync(device.Host, latest, cancellationToken);
+                    await _queue.SetDeviceCursorAsync(device.Host, latest.Value, cancellationToken);
                 }
             }
             catch (Exception exception)
             {
                 progress?.Report(new SyncProgress("Hikvision", device.Host, "Failed",
                     0, 0, exception.Message));
-            }
-        }
-
-        if (configuration.CaptureEventPictures)
-        {
-            foreach (var retry in await _queue.GetPictureRetriesAsync(200, cancellationToken))
-            {
-                var device = configuration.Devices.FirstOrDefault(x => x.Enabled &&
-                    string.Equals(x.Host, retry.Attendance.DeviceId, StringComparison.OrdinalIgnoreCase));
-                if (device is null) continue;
-                try
-                {
-                    var retryStart = retry.Attendance.Timestamp.AddSeconds(-2);
-                    var retryEnd = retry.Attendance.Timestamp.AddSeconds(2);
-                    var candidates = await _hikvision.GetAttendanceAsync(device, retryStart, retryEnd, cancellationToken);
-                    var matchingEvents = candidates.Where(candidate =>
-                        candidate.EmployeeNumber == retry.Attendance.EmployeeNumber &&
-                        (retry.Attendance.EventSerialNumber is null || candidate.EventSerialNumber == retry.Attendance.EventSerialNumber) &&
-                        Math.Abs((candidate.Timestamp - retry.Attendance.Timestamp).TotalSeconds) <= 2).ToArray();
-                    if (matchingEvents.Length != 1 || string.IsNullOrWhiteSpace(matchingEvents[0].PictureUrl))
-                    {
-                        await _queue.MarkPictureAttemptAsync(retry.Id,
-                            matchingEvents.Length > 1
-                                ? "More than one device event matched the original photo recovery key; refusing an ambiguous picture."
-                                : "The original event or its picture URL is no longer available on the device.", cancellationToken);
-                        continue;
-                    }
-                    var exact = matchingEvents[0];
-                    var picture = await _hikvision.GetEventPictureAsync(device, exact, cancellationToken);
-                    if (picture is null || !ImageValidator.Validate(picture, out var mimeType))
-                    {
-                        await _queue.MarkPictureAttemptAsync(retry.Id,
-                            "The device did not return a valid picture for the original event.", cancellationToken);
-                        continue;
-                    }
-                    var extension = mimeType == "image/png" ? "png" : "jpg";
-                    await _queue.SavePictureAsync(retry.Id, picture, mimeType,
-                        $"hikvision-{retry.Attendance.Timestamp:yyyyMMdd-HHmmss}.{extension}", cancellationToken);
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-                catch (Exception exception)
-                {
-                    await _queue.MarkPictureAttemptAsync(retry.Id, exception.Message, cancellationToken);
-                }
             }
         }
 
@@ -229,6 +213,52 @@ public sealed class SynchronizationEngine
                 failed++;
                 progress?.Report(new SyncProgress("ERPNext", item.Attendance.EmployeeNumber,
                     "Failed", sentIndex, pending.Count, exception.Message));
+            }
+        }
+
+        if (configuration.CaptureEventPictures)
+        {
+            // This bounded retry pass runs after ERPNext attendance submission.
+            foreach (var retry in await _queue.GetPictureRetriesAsync(30, cancellationToken))
+            {
+                var device = configuration.Devices.FirstOrDefault(x => x.Enabled &&
+                    x.PictureRetrievalMethod is not (PictureRetrievalMethod.Disabled or PictureRetrievalMethod.HcNetSdk) &&
+                    string.Equals(x.Host, retry.Attendance.DeviceId, StringComparison.OrdinalIgnoreCase));
+                if (device is null) continue;
+                try
+                {
+                    var retryStart = retry.Attendance.Timestamp.AddSeconds(-2);
+                    var retryEnd = retry.Attendance.Timestamp.AddSeconds(2);
+                    var candidates = retry.Attendance.EventSerialNumber is { } serial
+                        ? await _hikvision.GetAttendanceBySerialAsync(device, serial, cancellationToken)
+                        : await _hikvision.GetAttendanceAsync(device, retryStart, retryEnd, cancellationToken);
+                    var matchingEvents = candidates.Where(candidate =>
+                        candidate.EmployeeNumber == retry.Attendance.EmployeeNumber &&
+                        (retry.Attendance.EventSerialNumber is null || candidate.EventSerialNumber == retry.Attendance.EventSerialNumber) &&
+                        Math.Abs((candidate.Timestamp - retry.Attendance.Timestamp).TotalSeconds) <= 2).ToArray();
+                    if (matchingEvents.Length != 1 || string.IsNullOrWhiteSpace(matchingEvents[0].PictureUrl))
+                    {
+                        await _queue.MarkPictureAttemptAsync(retry.Id,
+                            matchingEvents.Length > 1
+                                ? "More than one device event matched the original photo recovery key; refusing an ambiguous picture."
+                                : "The original event or its picture URL is no longer available on the device.", cancellationToken);
+                        continue;
+                    }
+                    var picture = await _hikvision.GetEventPictureAsync(device, matchingEvents[0], cancellationToken);
+                    if (picture is null || !ImageValidator.Validate(picture, out var mimeType))
+                    {
+                        await _queue.MarkPictureAttemptAsync(retry.Id,
+                            "The device did not return a valid picture for the original event.", cancellationToken);
+                        continue;
+                    }
+                    await _queue.SavePictureAsync(retry.Id, picture, mimeType,
+                        $"hikvision-{retry.Attendance.Timestamp:yyyyMMdd-HHmmss}.{(mimeType == "image/png" ? "png" : "jpg")}", cancellationToken);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+                catch (Exception exception)
+                {
+                    await _queue.MarkPictureAttemptAsync(retry.Id, exception.Message, cancellationToken);
+                }
             }
         }
 

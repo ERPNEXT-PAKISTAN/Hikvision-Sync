@@ -1,4 +1,5 @@
 using System.Net.Http.Headers;
+using System.Net;
 using System.Text;
 using System.Text.Json;
 
@@ -11,6 +12,7 @@ public sealed class HikvisionClient : IHikvisionClient
     private readonly int _timeoutSeconds;
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly Func<DeviceConfiguration, HttpMessageHandler>? _handlerFactory;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, HttpClient> _sessions = new();
 
     public HikvisionClient(IHttpClientFactory httpClientFactory, TimeZoneInfo destinationTimeZone, int timeoutSeconds = 30,
         TimeZoneInfo? sourceTimeZone = null,
@@ -25,7 +27,7 @@ public sealed class HikvisionClient : IHikvisionClient
 
     public async Task<DeviceInfo> GetDeviceInfoAsync(DeviceConfiguration device, CancellationToken cancellationToken)
     {
-        using var http = CreateClient(device);
+        var http = GetSession(device);
         var response = await http.GetAsync($"{GetScheme(device.Host)}://{NormalizeHost(device.Host)}/ISAPI/System/deviceInfo", cancellationToken);
         if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized)
             throw new HttpRequestException("Authentication failed: check the Hikvision username and password.", null, response.StatusCode);
@@ -41,8 +43,15 @@ public sealed class HikvisionClient : IHikvisionClient
         DateTimeOffset end,
         CancellationToken cancellationToken)
     {
-        using var http = CreateClient(device);
         var all = new List<AttendanceEvent>();
+        await GetAttendancePagesAsync(device, start, end, (page, _) => { all.AddRange(page); return Task.CompletedTask; }, cancellationToken);
+        return all;
+    }
+
+    public async Task GetAttendancePagesAsync(DeviceConfiguration device, DateTimeOffset start, DateTimeOffset end,
+        Func<IReadOnlyList<AttendanceEvent>, CancellationToken, Task> onPage, CancellationToken cancellationToken)
+    {
+        var http = GetSession(device);
         var position = 0;
         const int pageSize = 30;
         var searchId = Guid.NewGuid().ToString("N");
@@ -83,12 +92,25 @@ public sealed class HikvisionClient : IHikvisionClient
                 pageRoot.TryGetProperty("totalMatches", out var total) && total.TryGetInt32(out var count))
                 totalMatches = count;
             var page = AttendanceParser.ParseJson(json, device.Host, deviceZone, _destinationTimeZone);
-            all.AddRange(page);
+            if (page.Count > 0)
+                await onPage(page, cancellationToken);
             if (page.Count == 0 || position + page.Count >= totalMatches || page.Count < pageSize)
                 break;
             position += page.Count;
         }
-        return all;
+    }
+
+    public async Task<IReadOnlyList<AttendanceEvent>> GetAttendanceBySerialAsync(
+        DeviceConfiguration device, long serialNumber, CancellationToken cancellationToken)
+    {
+        var http = GetSession(device);
+        var payload = new { AcsEventCond = new { searchID = Guid.NewGuid().ToString("N"), searchResultPosition = 0,
+            maxResults = 30, major = 5, minor = 75, picEnable = true, beginSerialNo = serialNumber, endSerialNo = serialNumber } };
+        using var content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+        using var response = await http.PostAsync($"{GetScheme(device.Host)}://{NormalizeHost(device.Host)}/ISAPI/AccessControl/AcsEvent?format=json", content, cancellationToken);
+        response.EnsureSuccessStatusCode();
+        return AttendanceParser.ParseJson(await response.Content.ReadAsStringAsync(cancellationToken), device.Host,
+            ResolveTimeZone(device.TimeZoneId), _destinationTimeZone);
     }
 
     public async Task<byte[]?> GetEventPictureAsync(
@@ -102,13 +124,32 @@ public sealed class HikvisionClient : IHikvisionClient
             throw new InvalidDataException("Embedded Hikvision event picture is not a complete supported image.");
         }
         if (string.IsNullOrWhiteSpace(attendance.PictureUrl)) return null;
-        using var http = CreateClient(device);
+        if (device.PictureRetrievalMethod == PictureRetrievalMethod.HcNetSdk)
+            throw new NotSupportedException("HCNetSDK picture retrieval needs the official HCNetSDK runtime; no vendor DLL is shipped with this application.");
+        if (device.PictureRetrievalMethod == PictureRetrievalMethod.Disabled) return null;
+        using var directClient = device.PictureRetrievalMethod == PictureRetrievalMethod.IsapiDirect
+            ? CreateClient(device) : null;
+        var http = directClient ?? GetSession(device);
         var baseUri = new Uri($"{GetScheme(device.Host)}://{NormalizeHost(device.Host)}/");
         if (!Uri.TryCreate(baseUri, attendance.PictureUrl, out var pictureUri) ||
             !string.Equals(pictureUri.Host, baseUri.Host, StringComparison.OrdinalIgnoreCase) ||
-            pictureUri.Port != baseUri.Port || pictureUri.Scheme != baseUri.Scheme)
+            (pictureUri.Scheme != baseUri.Scheme && !(baseUri.Scheme == Uri.UriSchemeHttps && pictureUri.Scheme == Uri.UriSchemeHttp)))
             throw new HttpRequestException("The Hikvision picture URL does not belong to the configured device.");
-        using var response = await http.GetAsync(pictureUri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        if (baseUri.Scheme == Uri.UriSchemeHttps && pictureUri.Scheme == Uri.UriSchemeHttp)
+            pictureUri = new UriBuilder(pictureUri) { Scheme = Uri.UriSchemeHttps, Port = baseUri.IsDefaultPort ? -1 : baseUri.Port }.Uri;
+        if (pictureUri.Port != baseUri.Port)
+            throw new HttpRequestException("The Hikvision picture URL does not use the configured device port.");
+        var response = await http.GetAsync(pictureUri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        // Some devices advertise a plain HTTP picture URL while serving the same event image only
+        // through their HTTPS web session. Retry the exact path on HTTPS with normal TLS validation.
+        if (response.StatusCode == HttpStatusCode.NotFound && pictureUri.Scheme == Uri.UriSchemeHttp)
+        {
+            response.Dispose();
+            var secureUri = new UriBuilder(pictureUri) { Scheme = Uri.UriSchemeHttps, Port = -1 }.Uri;
+            response = await http.GetAsync(secureUri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        }
+        using (response)
+        {
         if (!response.IsSuccessStatusCode)
             throw new HttpRequestException($"Hikvision event picture returned HTTP {(int)response.StatusCode} ({response.ReasonPhrase}).", null, response.StatusCode);
         if (response.Content.Headers.ContentLength is > ImageValidator.MaximumBytes)
@@ -131,17 +172,20 @@ public sealed class HikvisionClient : IHikvisionClient
         if (declared is not null && !string.Equals(declared, actualMime, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException($"Hikvision picture content type '{declared}' does not match {actualMime} data.");
         return bytes;
+        }
     }
 
     private HttpClient CreateClient(DeviceConfiguration device)
     {
         var handler = _handlerFactory?.Invoke(device) ?? new DigestAuthenticationHandler(device.Username, device.Password)
-        { AllowAutoRedirect = false };
+        { AllowAutoRedirect = false, UseCookies = true, CookieContainer = new CookieContainer() };
         var client = new HttpClient(handler);
         client.Timeout = TimeSpan.FromSeconds(_timeoutSeconds);
         client.DefaultRequestHeaders.Authorization = null;
         return client;
     }
+
+    private HttpClient GetSession(DeviceConfiguration device) => _sessions.GetOrAdd(device.Id, _ => CreateClient(device));
 
     private static string NormalizeHost(string host) =>
         host.Trim().Replace("http://", "", StringComparison.OrdinalIgnoreCase)

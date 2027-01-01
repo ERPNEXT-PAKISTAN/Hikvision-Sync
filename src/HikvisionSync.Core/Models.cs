@@ -23,6 +23,17 @@ public sealed class DeviceConfiguration
     public string Username { get; set; } = "";
     public string Password { get; set; } = "";
     public string TimeZoneId { get; set; } = "Asia/Karachi";
+    public PictureRetrievalMethod PictureRetrievalMethod { get; set; } = PictureRetrievalMethod.Automatic;
+    public int SdkPort { get; set; } = 8000;
+}
+
+public enum PictureRetrievalMethod
+{
+    Automatic,
+    IsapiDirect,
+    IsapiSharedSession,
+    HcNetSdk,
+    Disabled
 }
 
 public sealed class ErpNextConfiguration

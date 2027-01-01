@@ -66,6 +66,8 @@ public sealed class MainForm : Form
     private readonly TextBox _deviceName = new();
     private readonly TextBox _deviceUser = new();
     private readonly TextBox _devicePassword = new() { UseSystemPasswordChar = true };
+    private readonly ComboBox _pictureMethod = new() { DropDownStyle = ComboBoxStyle.DropDownList };
+    private readonly NumericUpDown _sdkPort = new() { Minimum = 1, Maximum = 65535, Value = 8000 };
     private readonly CheckBox _startupCheck = new();
     private readonly Label _status = new();
     private readonly Label _connectionIndicator = new();
@@ -178,7 +180,7 @@ public sealed class MainForm : Form
             Dock = DockStyle.Fill,
             ColumnCount = 2,
             Padding = new Padding(20),
-            RowCount = 11
+            RowCount = 13
         };
         panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35));
         panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 65));
@@ -187,28 +189,45 @@ public sealed class MainForm : Form
         AddField(panel, "Username", _deviceUser, 2);
         AddField(panel, "Password", _devicePassword, 3);
         AddField(panel, "Device timezone", _deviceTimeZone, 4);
+        _pictureMethod.Items.AddRange(["Automatic (shared ISAPI session)", "ISAPI direct", "ISAPI shared session", "HCNetSDK (vendor runtime required)", "Disabled"]);
+        _pictureMethod.SelectedIndex = 0;
+        AddField(panel, "Event picture retrieval", _pictureMethod, 5);
+        AddField(panel, "HCNetSDK port", _sdkPort, 6);
         var autoDetect = new Button { Text = "Auto-detect / Test", AutoSize = true };
         autoDetect.Click += async (_, _) => await TestDeviceAsync();
-        panel.Controls.Add(autoDetect, 0, 5);
+        panel.Controls.Add(autoDetect, 0, 7);
         var save = new Button { Text = "Test and Save Device", AutoSize = true };
         save.Click += async (_, _) => await AddDeviceAsync();
-        panel.Controls.Add(save, 1, 5);
+        panel.Controls.Add(save, 1, 7);
         _deviceList.Dock = DockStyle.Fill;
         panel.Controls.Add(new Label
         {
             Text = "Saved devices",
             AutoSize = true,
             Anchor = AnchorStyles.Left
-        }, 0, 6);
-        panel.Controls.Add(_deviceList, 1, 6);
+        }, 0, 8);
+        panel.Controls.Add(_deviceList, 1, 8);
+        _deviceList.SelectedIndexChanged += (_, _) =>
+        {
+            var index = _deviceList.SelectedIndex;
+            if (index < 0 || index >= _configuration.Devices.Count) return;
+            var device = _configuration.Devices[index];
+            _deviceName.Text = device.Name;
+            _deviceHost.Text = device.Host;
+            _deviceUser.Text = device.Username;
+            _devicePassword.Text = device.Password;
+            _deviceTimeZone.Text = device.TimeZoneId;
+            _pictureMethod.SelectedIndex = Math.Clamp((int)device.PictureRetrievalMethod, 0, 4);
+            _sdkPort.Value = Math.Clamp(device.SdkPort, 1, 65535);
+        };
         panel.Controls.Add(new Label
         {
             Text = "Enter IP or host, Hikvision username and password.",
             AutoSize = true
-        }, 1, 7);
+        }, 1, 9);
         var remove = new Button { Text = "Remove Selected Device", AutoSize = true };
         remove.Click += async (_, _) => await RemoveSelectedDeviceAsync();
-        panel.Controls.Add(remove, 1, 8);
+        panel.Controls.Add(remove, 1, 10);
         page.Controls.Add(panel);
         return page;
     }
@@ -328,6 +347,8 @@ public sealed class MainForm : Form
 
         var previewPicture = new Button { Text = "Preview Event Image", AutoSize = true };
         previewPicture.Click += async (_, _) => await PreviewEventImageAsync();
+        var testPicture = new Button { Text = "Test Event Picture", AutoSize = true };
+        testPicture.Click += async (_, _) => await TestEventPictureAsync();
         var retry = new Button { Text = "Retry Failed / Blocked Events", AutoSize = true };
         retry.Click += async (_, _) => await RetryFailedAsync();
         var retryPictures = new Button { Text = "Retry Failed Images", AutoSize = true };
@@ -336,7 +357,7 @@ public sealed class MainForm : Form
         var quit = new Button { Text = "Exit application", AutoSize = true };
         quit.Click += (_, _) => ExitApplication();
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };
-        actions.Controls.AddRange([previewPicture, retry, retryPictures, _syncButton, quit]);
+        actions.Controls.AddRange([previewPicture, testPicture, retry, retryPictures, _syncButton, quit]);
         panel.Controls.Add(actions, 0, 6);
         overview.Controls.Add(panel);
         sections.TabPages.Add(overview);
@@ -483,6 +504,9 @@ public sealed class MainForm : Form
                 existing.Username = device.Username;
                 existing.Password = device.Password;
                 existing.Enabled = true;
+                existing.TimeZoneId = device.TimeZoneId;
+                existing.PictureRetrievalMethod = device.PictureRetrievalMethod;
+                existing.SdkPort = device.SdkPort;
             }
 
             await SaveConfigurationAsync(false);
@@ -503,7 +527,9 @@ public sealed class MainForm : Form
         Host = _deviceHost.Text.Trim(),
         Username = _deviceUser.Text.Trim(),
         Password = _devicePassword.Text,
-        TimeZoneId = _deviceTimeZone.Text.Trim()
+        TimeZoneId = _deviceTimeZone.Text.Trim(),
+        PictureRetrievalMethod = (PictureRetrievalMethod)Math.Clamp(_pictureMethod.SelectedIndex, 0, 4),
+        SdkPort = (int)_sdkPort.Value
     };
 
     private async Task TestErpAsync()
@@ -653,6 +679,85 @@ public sealed class MainForm : Form
         {
             SetStatus($"Could not preview event image: {exception.Message}", StatusKind.Error);
         }
+    }
+
+    private async Task TestEventPictureAsync()
+    {
+        var device = _deviceList.SelectedIndex >= 0 && _deviceList.SelectedIndex < _configuration.Devices.Count
+            ? _configuration.Devices[_deviceList.SelectedIndex] : ReadDevice();
+        if (string.IsNullOrWhiteSpace(device.Host) || string.IsNullOrWhiteSpace(device.Username))
+        {
+            SetStatus("Select a saved device or enter its connection details first.", StatusKind.Warning);
+            return;
+        }
+        if (device.PictureRetrievalMethod == PictureRetrievalMethod.HcNetSdk)
+        {
+            MessageBox.Show($"HCNetSDK test unavailable. Install the official Hikvision Windows SDK runtime first. Configured SDK port: {device.SdkPort}.",
+                "Test Event Picture", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        SetStatus($"Testing event image retrieval from {device.Host}...", StatusKind.Info);
+        try
+        {
+            var client = new HikvisionClient(new HttpClientFactoryStub(), FindTimeZone(device.TimeZoneId), _configuration.ApiTimeoutSeconds);
+            var end = DateTimeOffset.Now;
+            var events = await client.GetAttendanceAsync(device, end.AddDays(-1), end, CancellationToken.None);
+            var attendance = events.OrderByDescending(x => x.Timestamp).FirstOrDefault(x => !string.IsNullOrWhiteSpace(x.PictureUrl));
+            if (attendance is null)
+            {
+                MessageBox.Show("No event with a pictureURL was returned in the last 24 hours. The event-search request itself succeeded.",
+                    "Test Event Picture", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            byte[]? image = null;
+            string result;
+            try
+            {
+                image = await client.GetEventPictureAsync(device, attendance, CancellationToken.None);
+                result = image is null ? "No picture bytes returned." : "ISAPI picture download succeeded.";
+            }
+            catch (Exception error)
+            {
+                result = $"ISAPI picture download failed: {error.Message}";
+                if (error is HttpRequestException { StatusCode: System.Net.HttpStatusCode.NotFound } && attendance.EventSerialNumber is { } serial)
+                {
+                    try
+                    {
+                        var refreshed = await client.GetAttendanceBySerialAsync(device, serial, CancellationToken.None);
+                        var exact = refreshed.Where(x => x.EventSerialNumber == serial && x.EmployeeNumber == attendance.EmployeeNumber && x.Timestamp == attendance.Timestamp).ToArray();
+                        if (exact.Length == 1 && !string.IsNullOrWhiteSpace(exact[0].PictureUrl))
+                        {
+                            image = await client.GetEventPictureAsync(device, exact[0], CancellationToken.None);
+                            result += image is null ? " Serial refresh returned no image bytes." : " Serial refresh and picture download succeeded.";
+                        }
+                        else result += exact.Length == 0 ? " Serial refresh did not return the same event." : " Serial refresh was ambiguous.";
+                    }
+                    catch (Exception refreshError) { result += $" Serial refresh failed: {refreshError.Message}"; }
+                }
+            }
+            var detail = $"Device: {device.Host}\r\nEvent serial: {attendance.EventSerialNumber?.ToString() ?? "not supplied"}\r\nEmployee: {attendance.EmployeeNumber}\r\nTimestamp: {attendance.DeviceTimestamp?.ToString("O") ?? attendance.Timestamp.ToString("O")}\r\nPicture URL: {attendance.PictureUrl}\r\nMethod: {device.PictureRetrievalMethod}\r\nResult: {result}";
+            if (image is not null && ImageValidator.Validate(image, out _))
+            {
+                using var stream = new MemoryStream(image);
+                using var decoded = Image.FromStream(stream);
+                detail += $"\r\nImage: {decoded.Width} x {decoded.Height}, {image.Length:N0} bytes";
+                using var dialog = new Form { Text = "Test Event Picture", Width = 850, Height = 700, StartPosition = FormStartPosition.CenterParent };
+                var layout = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 2, ColumnCount = 1 };
+                layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 150));
+                layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+                layout.Controls.Add(new TextBox { Multiline = true, ReadOnly = true, Dock = DockStyle.Fill, ScrollBars = ScrollBars.Vertical, Text = detail }, 0, 0);
+                layout.Controls.Add(new PictureBox { Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.Zoom, Image = new Bitmap(decoded) }, 0, 1);
+                dialog.Controls.Add(layout);
+                dialog.ShowDialog(this);
+                SetStatus("Event picture test succeeded.", StatusKind.Success);
+            }
+            else
+            {
+                MessageBox.Show(detail, "Test Event Picture", MessageBoxButtons.OK, image is null ? MessageBoxIcon.Warning : MessageBoxIcon.Error);
+                SetStatus(result, image is null ? StatusKind.Error : StatusKind.Warning);
+            }
+        }
+        catch (Exception exception) { SetStatus($"Event picture test failed: {exception.Message}", StatusKind.Error); }
     }
 
     private async Task SyncRangeAsync()

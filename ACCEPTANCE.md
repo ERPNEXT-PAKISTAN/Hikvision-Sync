@@ -1,6 +1,6 @@
 # Windows Acceptance Checklist
 
-## Version 2.7.0 event picture checks
+## Version 2.8.0 event picture checks
 
 - [ ] Confirm the DS-K1T341AMF returns `pictureURL`, `picturesNumber`, and `serialNo` for a captured event.
 - [ ] Confirm the complete event URL, including any `@WEB` suffix, downloads using the configured device account.
@@ -12,8 +12,16 @@
 - [ ] Confirm normal certificate validation remains enabled for HTTPS devices.
 - [ ] Confirm **Retry Failed Images** rechecks the original event and does not submit another Employee Checkin.
 - [ ] Confirm **Preview Event Image** only previews locally stored, validated event bytes.
+- [ ] Confirm event search and image GET reuse one device HTTP client/session.
+- [ ] Confirm pages are queued before pictures are downloaded and later pages do not delay attendance submission.
+- [ ] Confirm HTTP 404 performs a serial-number refresh, then validates serial, employee and timestamp before retry.
+- [ ] Confirm HTTP 404 checks the exact image path over HTTPS with normal certificate validation.
+- [ ] Confirm picture failure appears as **Pending Retry** and attachment as **Waiting for Image**.
+- [ ] Confirm `checkin_sent` is false when ERPNext did not return a confirmed Employee Checkin name.
+- [ ] Confirm **Test Event Picture** shows serial, timestamp, URL, result, size/dimensions and validated preview.
+- [ ] Confirm the optional SDK path reports a missing vendor runtime without stopping ISAPI operation.
 
-Automated tests cover parsing and local image response checks. They do not replace device and ERPNext checks. No real-device image download or production ERPNext attachment was run for this update.
+Automated tests cover parsing, shared client reuse, image validation, queue status and SQLite recovery. They do not replace device and ERPNext checks. No real-device image download or production ERPNext attachment was run for this update.
 
 ## Before testing
 

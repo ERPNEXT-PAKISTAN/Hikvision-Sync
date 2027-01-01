@@ -14,6 +14,11 @@ public interface IHikvisionClient
         DeviceConfiguration device,
         AttendanceEvent attendance,
         CancellationToken cancellationToken);
+    Task<IReadOnlyList<AttendanceEvent>> GetAttendanceBySerialAsync(
+        DeviceConfiguration device, long serialNumber, CancellationToken cancellationToken);
+    Task GetAttendancePagesAsync(DeviceConfiguration device, DateTimeOffset start, DateTimeOffset end,
+        Func<IReadOnlyList<AttendanceEvent>, CancellationToken, Task> onPage,
+        CancellationToken cancellationToken);
 }
 
 public interface IErpNextClient
