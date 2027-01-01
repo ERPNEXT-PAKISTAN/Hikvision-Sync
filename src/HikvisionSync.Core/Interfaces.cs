@@ -40,13 +40,19 @@ public interface IAttendanceQueue
 {
     Task InitializeAsync(CancellationToken cancellationToken);
     Task<long> EnqueueAsync(AttendanceEvent attendance, CancellationToken cancellationToken);
+    Task<IReadOnlyList<PictureRetry>> GetPictureRetriesAsync(int maxCount, CancellationToken cancellationToken);
+    Task<byte[]?> GetPictureDataAsync(long queueId, CancellationToken cancellationToken);
+    Task SavePictureAsync(long queueId, byte[] bytes, string mimeType, string fileName, CancellationToken cancellationToken);
+    Task MarkPictureAttemptAsync(long queueId, string? error, CancellationToken cancellationToken);
+    Task RetryFailedPicturesAsync(CancellationToken cancellationToken);
     Task<IReadOnlyList<QueuedAttendance>> GetPendingAsync(int maxCount, CancellationToken cancellationToken);
     Task MarkSubmittedAsync(long queueId, CancellationToken cancellationToken);
     Task MarkCheckinAndAttachmentAsync(
         long queueId,
         string? checkinName,
         bool attachmentSent,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        string? attachmentError = null);
     Task MarkFailedAsync(long queueId, string error, CancellationToken cancellationToken);
     Task MarkBlockedAsync(long queueId, string error, CancellationToken cancellationToken);
     Task RetryFailedAsync(CancellationToken cancellationToken);
@@ -74,6 +80,7 @@ public interface IWindowsStartup
 
 public sealed record DeviceInfo(string Model, string SerialNumber, string Firmware);
 public sealed record QueuedAttendance(long Id, AttendanceEvent Attendance, int AttemptCount);
+public sealed record PictureRetry(long Id, AttendanceEvent Attendance, int AttemptCount);
 public sealed record ErpNextSubmissionResult(
     bool Success,
     bool AlreadyExists,

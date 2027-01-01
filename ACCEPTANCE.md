@@ -1,5 +1,20 @@
 # Windows Acceptance Checklist
 
+## Version 2.7.0 event picture checks
+
+- [ ] Confirm the DS-K1T341AMF returns `pictureURL`, `picturesNumber`, and `serialNo` for a captured event.
+- [ ] Confirm the complete event URL, including any `@WEB` suffix, downloads using the configured device account.
+- [ ] Confirm an event without a picture still synchronizes attendance.
+- [ ] Confirm XML, HTML, truncated, unsupported, and oversized responses are rejected.
+- [ ] Confirm JPEG and PNG uploads keep their matching MIME type and file extension.
+- [ ] Confirm ERPNext stores the File as private and links it to the exact Employee Checkin.
+- [ ] Confirm temporary image failure does not block attendance submission.
+- [ ] Confirm normal certificate validation remains enabled for HTTPS devices.
+- [ ] Confirm **Retry Failed Images** rechecks the original event and does not submit another Employee Checkin.
+- [ ] Confirm **Preview Event Image** only previews locally stored, validated event bytes.
+
+Automated tests cover parsing and local image response checks. They do not replace device and ERPNext checks. No real-device image download or production ERPNext attachment was run for this update.
+
 ## Before testing
 
 - [ ] Install the generated installer on a clean Windows 11 x64 VM.

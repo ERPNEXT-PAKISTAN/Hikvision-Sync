@@ -1,5 +1,7 @@
 # Hikvision Sync Manager
 
+Development version: **2.7.0** (original event picture retrieval and validation update).
+
 Windows application for syncing Hikvision attendance records directly to ERPNext
 `Employee Checkin` records. Employees are identified automatically using ERPNext
 `Employee.attendance_device_id`.
@@ -129,13 +131,27 @@ punch occurs after midnight.
 ### Hikvision event pictures
 
 Enable **Capture and attach the Hikvision event picture** on the **Schedule** page. For Hikvision
-events that provide a picture URL or embedded picture data, the app downloads the image and stores
-it in the SQLite queue. After ERPNext creates or finds the matching Employee Checkin, the image is
-uploaded as a standard ERPNext File attached to that checkin.
+events that provide a picture URL or valid embedded picture data, the app uses that exact event
+reference and stores validated JPEG or PNG bytes in the SQLite queue. Picture URLs are resolved
+against the configured device and must point to that same host. The URL is kept intact, including
+device suffixes such as `@WEB...`. Camera snapshot endpoints are never used as attendance image
+fallbacks. Redirects are disabled for device requests, and standard HTTPS certificate validation
+remains enabled. Image responses are limited to 10 MB and 20 megapixels, checked against the
+declared MIME type, and fully decoded as JPEG or PNG before they are queued. ERPNext receives the
+matching image MIME type and extension as a private File attached to the matching Employee Checkin.
+A picture download error does not stop the attendance event from queuing.
 
-If ERPNext or the network is unavailable, the queued image remains in SQLite and is attached on a
-later successful retry. If the Hikvision model or event payload does not provide a picture, the
-attendance record can still synchronize without an image.
+Attendance is written to SQLite before picture retrieval. Failed image downloads are retried
+separately with increasing delays, up to 10 attempts. Each retry queries the original event's narrow
+time range and checks employee number, serial number when available, and timestamp before using its
+refreshed picture URL. A recovered image is attached to the existing Employee Checkin. **Retry
+Failed Images** resets the image retry limit. If the picture was overwritten or is no longer
+available from the device, retries stop and status shows the last error. Events without an image
+still synchronize attendance.
+
+Version 2.7.0 adds columns through SQLite `ALTER TABLE` migrations. Existing queue records,
+configuration, and v2.6.0 event source keys remain intact. Picture bytes stay in SQLite after upload.
+The exact device timestamp (including its UTC offset) is retained alongside the UTC queue timestamp.
 
 The Status page lists every attendance event with:
 
@@ -144,9 +160,15 @@ The Status page lists every attendance event with:
 - Image sent — whether the ERPNext File attachment was uploaded
 - ERPNext name — the created or existing Employee Checkin
 - State and issue — queue status or the exact failure reason
+- Picture status and last picture error — recovery progress for failed downloads
 
-The app verifies ERPNext attachment status after upload by checking ERPNext File records attached
-to the Employee Checkin. **Image sent** is shown only after ERPNext confirms the attachment exists.
+The app verifies ERPNext attachment status after upload by checking the matching ERPNext File record
+attached to the Employee Checkin and confirming it is private. **Image sent** is shown only after
+ERPNext confirms the attachment exists.
+
+Automated tests and a successful device event response do not establish successful image download
+from every firmware. Real-device retrieval, private attachment behavior on the target ERPNext site,
+and Windows installer behavior must be checked using [ACCEPTANCE.md](ACCEPTANCE.md).
 
 For the next punch, ERPNext is queried for the current shift window. The last Employee Checkin
 determines the next log type:

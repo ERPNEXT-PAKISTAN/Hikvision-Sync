@@ -36,7 +36,9 @@ public sealed class SynchronizationEngine
             {
                 var cursor = await _queue.GetDeviceCursorAsync(device.Host, cancellationToken);
                 if (cursor.HasValue)
-                    deviceStart = cursor.Value;
+                    // Re-read the most recent minute so temporary picture failures can recover
+                    // from a fresh event URL. Queue source keys prevent duplicate checkins.
+                    deviceStart = cursor.Value.AddMinutes(-1);
             }
 
             progress?.Report(new SyncProgress("Hikvision", device.Host, "Receiving",
@@ -49,16 +51,34 @@ public sealed class SynchronizationEngine
                     events.Count, events.Count, $"{events.Count} attendance event(s) received"));
                 foreach (var attendance in events)
                 {
-                    var picture = configuration.CaptureEventPictures
-                        ? await _hikvision.GetEventPictureAsync(
-                            device,
-                            attendance,
-                            cancellationToken)
-                        : null;
-                    var enriched = picture is null
-                        ? attendance
-                        : attendance with { PictureData = picture };
-                    queued += await _queue.EnqueueAsync(enriched, cancellationToken) > 0 ? 1 : 0;
+                    var queueId = await _queue.EnqueueAsync(attendance, cancellationToken);
+                    queued++;
+                    if (configuration.CaptureEventPictures && attendance.PictureData is { Length: > 0 } embedded &&
+                        ImageValidator.Validate(embedded, out var embeddedMime))
+                    {
+                        var embeddedExtension = embeddedMime == "image/png" ? "png" : "jpg";
+                        await _queue.SavePictureAsync(queueId, embedded, embeddedMime,
+                            $"hikvision-{attendance.Timestamp:yyyyMMdd-HHmmss}.{embeddedExtension}", cancellationToken);
+                    }
+                    else if (configuration.CaptureEventPictures)
+                    {
+                        if (string.IsNullOrWhiteSpace(attendance.PictureUrl)) continue;
+                        try
+                        {
+                            var picture = await _hikvision.GetEventPictureAsync(device, attendance, cancellationToken);
+                            if (picture is not null && ImageValidator.Validate(picture, out var mimeType))
+                            {
+                                var extension = mimeType == "image/png" ? "png" : "jpg";
+                                await _queue.SavePictureAsync(queueId, picture, mimeType,
+                                    $"hikvision-{attendance.Timestamp:yyyyMMdd-HHmmss}.{extension}", cancellationToken);
+                            }
+                        }
+                        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+                        catch (Exception exception)
+                        {
+                            await _queue.MarkPictureAttemptAsync(queueId, exception.Message, cancellationToken);
+                        }
+                    }
                 }
                 if (from is null && events.Count > 0)
                 {
@@ -70,6 +90,50 @@ public sealed class SynchronizationEngine
             {
                 progress?.Report(new SyncProgress("Hikvision", device.Host, "Failed",
                     0, 0, exception.Message));
+            }
+        }
+
+        if (configuration.CaptureEventPictures)
+        {
+            foreach (var retry in await _queue.GetPictureRetriesAsync(200, cancellationToken))
+            {
+                var device = configuration.Devices.FirstOrDefault(x => x.Enabled &&
+                    string.Equals(x.Host, retry.Attendance.DeviceId, StringComparison.OrdinalIgnoreCase));
+                if (device is null) continue;
+                try
+                {
+                    var retryStart = retry.Attendance.Timestamp.AddSeconds(-2);
+                    var retryEnd = retry.Attendance.Timestamp.AddSeconds(2);
+                    var candidates = await _hikvision.GetAttendanceAsync(device, retryStart, retryEnd, cancellationToken);
+                    var matchingEvents = candidates.Where(candidate =>
+                        candidate.EmployeeNumber == retry.Attendance.EmployeeNumber &&
+                        (retry.Attendance.EventSerialNumber is null || candidate.EventSerialNumber == retry.Attendance.EventSerialNumber) &&
+                        Math.Abs((candidate.Timestamp - retry.Attendance.Timestamp).TotalSeconds) <= 2).ToArray();
+                    if (matchingEvents.Length != 1 || string.IsNullOrWhiteSpace(matchingEvents[0].PictureUrl))
+                    {
+                        await _queue.MarkPictureAttemptAsync(retry.Id,
+                            matchingEvents.Length > 1
+                                ? "More than one device event matched the original photo recovery key; refusing an ambiguous picture."
+                                : "The original event or its picture URL is no longer available on the device.", cancellationToken);
+                        continue;
+                    }
+                    var exact = matchingEvents[0];
+                    var picture = await _hikvision.GetEventPictureAsync(device, exact, cancellationToken);
+                    if (picture is null || !ImageValidator.Validate(picture, out var mimeType))
+                    {
+                        await _queue.MarkPictureAttemptAsync(retry.Id,
+                            "The device did not return a valid picture for the original event.", cancellationToken);
+                        continue;
+                    }
+                    var extension = mimeType == "image/png" ? "png" : "jpg";
+                    await _queue.SavePictureAsync(retry.Id, picture, mimeType,
+                        $"hikvision-{retry.Attendance.Timestamp:yyyyMMdd-HHmmss}.{extension}", cancellationToken);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+                catch (Exception exception)
+                {
+                    await _queue.MarkPictureAttemptAsync(retry.Id, exception.Message, cancellationToken);
+                }
             }
         }
 
@@ -121,14 +185,15 @@ public sealed class SynchronizationEngine
                     item.Attendance,
                     employee,
                     cancellationToken,
-                    configuration.UseFirstInLastOut ? null : "IN");
+                    GetExplicitLogType(item.Attendance.AttendanceStatus) ??
+                    (configuration.UseFirstInLastOut ? null : "IN"));
                 if (result.Success)
                 {
                     await _queue.MarkSubmittedAsync(item.Id, cancellationToken);
                     await _queue.MarkCheckinAndAttachmentAsync(
                         item.Id,
                         result.CheckinName,
-                        true,
+                        item.Attendance.PictureData is { Length: > 0 },
                         cancellationToken);
                     progress?.Report(new SyncProgress("ERPNext", item.Attendance.EmployeeNumber,
                         "Sent", sentIndex, pending.Count,
@@ -140,8 +205,11 @@ public sealed class SynchronizationEngine
                         item.Id,
                         result.CheckinName,
                         false,
-                        cancellationToken);
-                    if (IsPermanentFailure(result.Error))
+                        cancellationToken,
+                        result.CheckinName is null ? null : result.Error);
+                    if (!string.IsNullOrWhiteSpace(result.CheckinName))
+                        await _queue.MarkSubmittedAsync(item.Id, cancellationToken);
+                    else if (IsPermanentFailure(result.Error))
                         await _queue.MarkBlockedAsync(item.Id, result.Error ?? "ERPNext submission failed", cancellationToken);
                     else
                         await _queue.MarkFailedAsync(item.Id, result.Error ?? "ERPNext submission failed", cancellationToken);
@@ -181,5 +249,12 @@ public sealed class SynchronizationEngine
             || text.Contains("validation")
             || text.Contains("permission");
     }
+
+    private static string? GetExplicitLogType(string? attendanceStatus) => attendanceStatus?.Trim() switch
+    {
+        "checkIn" => "IN",
+        "checkOut" => "OUT",
+        _ => null
+    };
 
 }

@@ -10,14 +10,17 @@ public sealed class HikvisionClient : IHikvisionClient
     private readonly TimeZoneInfo _sourceTimeZone;
     private readonly int _timeoutSeconds;
     private readonly IHttpClientFactory _httpClientFactory;
+    private readonly Func<DeviceConfiguration, HttpMessageHandler>? _handlerFactory;
 
     public HikvisionClient(IHttpClientFactory httpClientFactory, TimeZoneInfo destinationTimeZone, int timeoutSeconds = 30,
-        TimeZoneInfo? sourceTimeZone = null)
+        TimeZoneInfo? sourceTimeZone = null,
+        Func<DeviceConfiguration, HttpMessageHandler>? handlerFactory = null)
     {
         _httpClientFactory = httpClientFactory;
         _destinationTimeZone = destinationTimeZone;
         _sourceTimeZone = sourceTimeZone ?? TimeZoneInfo.Local;
         _timeoutSeconds = timeoutSeconds;
+        _handlerFactory = handlerFactory;
     }
 
     public async Task<DeviceInfo> GetDeviceInfoAsync(DeviceConfiguration device, CancellationToken cancellationToken)
@@ -42,6 +45,8 @@ public sealed class HikvisionClient : IHikvisionClient
         var all = new List<AttendanceEvent>();
         var position = 0;
         const int pageSize = 30;
+        var searchId = Guid.NewGuid().ToString("N");
+        var totalMatches = int.MaxValue;
         var deviceZone = ResolveTimeZone(device.TimeZoneId);
         var localStart = TimeZoneInfo.ConvertTime(start, deviceZone);
         var localEnd = TimeZoneInfo.ConvertTime(end, deviceZone);
@@ -56,7 +61,7 @@ public sealed class HikvisionClient : IHikvisionClient
             {
                 AcsEventCond = new
                 {
-                    searchID = Guid.NewGuid().ToString("N")[..12],
+                    searchID = searchId,
                     searchResultPosition = position,
                     maxResults = pageSize,
                     major = 5,
@@ -72,9 +77,13 @@ public sealed class HikvisionClient : IHikvisionClient
                 cancellationToken);
             response.EnsureSuccessStatusCode();
             var json = await response.Content.ReadAsStringAsync(cancellationToken);
+            using var pageDocument = JsonDocument.Parse(json);
+            if (pageDocument.RootElement.TryGetProperty("AcsEvent", out var pageRoot) &&
+                pageRoot.TryGetProperty("totalMatches", out var total) && total.TryGetInt32(out var count))
+                totalMatches = count;
             var page = AttendanceParser.ParseJson(json, device.Host, deviceZone, _destinationTimeZone);
             all.AddRange(page);
-            if (page.Count < pageSize)
+            if (page.Count == 0 || position + page.Count >= totalMatches || page.Count < pageSize)
                 break;
             position += page.Count;
         }
@@ -86,45 +95,47 @@ public sealed class HikvisionClient : IHikvisionClient
         AttendanceEvent attendance,
         CancellationToken cancellationToken)
     {
-        if (attendance.PictureData is { Length: > 0 })
-            return attendance.PictureData;
-        using var http = CreateClient(device);
-        var candidates = new List<string>();
-        if (!string.IsNullOrWhiteSpace(attendance.PictureUrl))
-            candidates.Add(attendance.PictureUrl);
-        candidates.Add("/ISAPI/Intelligent/analysis/picture");
-        candidates.Add("/ISAPI/Streaming/channels/101/picture");
-
-        foreach (var candidate in candidates.Distinct())
+        if (attendance.PictureData is { Length: > 0 } embedded)
         {
-            var url = candidate;
-            if (url.StartsWith("/"))
-                url = $"{GetScheme(device.Host)}://{NormalizeHost(device.Host)}{url}";
-            try
-            {
-                using var response = await http.GetAsync(url, cancellationToken);
-                if (!response.IsSuccessStatusCode)
-                    continue;
-                var bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken);
-                if (bytes.Length > 0)
-                    return bytes;
-            }
-            catch (HttpRequestException)
-            {
-            }
-            catch (TaskCanceledException)
-            {
-            }
+            if (ImageValidator.Validate(embedded, out _)) return embedded;
+            throw new InvalidDataException("Embedded Hikvision event picture is not a complete supported image.");
         }
-        return null;
+        if (string.IsNullOrWhiteSpace(attendance.PictureUrl)) return null;
+        using var http = CreateClient(device);
+        var baseUri = new Uri($"{GetScheme(device.Host)}://{NormalizeHost(device.Host)}/");
+        if (!Uri.TryCreate(baseUri, attendance.PictureUrl, out var pictureUri) ||
+            !string.Equals(pictureUri.Host, baseUri.Host, StringComparison.OrdinalIgnoreCase) ||
+            pictureUri.Port != baseUri.Port || pictureUri.Scheme != baseUri.Scheme)
+            throw new HttpRequestException("The Hikvision picture URL does not belong to the configured device.");
+        using var response = await http.GetAsync(pictureUri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        if (!response.IsSuccessStatusCode)
+            throw new HttpRequestException($"Hikvision event picture returned HTTP {(int)response.StatusCode} ({response.ReasonPhrase}).", null, response.StatusCode);
+        if (response.Content.Headers.ContentLength is > ImageValidator.MaximumBytes)
+            throw new HttpRequestException("Hikvision event picture exceeds the 10 MB image limit.");
+        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        using var buffer = new MemoryStream();
+        var chunk = new byte[81920];
+        while (true)
+        {
+            var read = await stream.ReadAsync(chunk, cancellationToken);
+            if (read == 0) break;
+            if (buffer.Length + read > ImageValidator.MaximumBytes)
+                throw new HttpRequestException("Hikvision event picture exceeds the 10 MB image limit.");
+            buffer.Write(chunk, 0, read);
+        }
+        var bytes = buffer.ToArray();
+        if (!ImageValidator.Validate(bytes, out var actualMime))
+            throw new InvalidDataException("Hikvision returned data that is not a complete supported JPEG or PNG image.");
+        var declared = response.Content.Headers.ContentType?.MediaType;
+        if (declared is not null && !string.Equals(declared, actualMime, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException($"Hikvision picture content type '{declared}' does not match {actualMime} data.");
+        return bytes;
     }
 
     private HttpClient CreateClient(DeviceConfiguration device)
     {
-        var handler = new DigestAuthenticationHandler(device.Username, device.Password)
-        {
-            ServerCertificateCustomValidationCallback = (_, _, _, _) => true
-        };
+        var handler = _handlerFactory?.Invoke(device) ?? new DigestAuthenticationHandler(device.Username, device.Password)
+        { AllowAutoRedirect = false };
         var client = new HttpClient(handler);
         client.Timeout = TimeSpan.FromSeconds(_timeoutSeconds);
         client.DefaultRequestHeaders.Authorization = null;
