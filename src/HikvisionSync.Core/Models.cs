@@ -25,6 +25,7 @@ public sealed class DeviceConfiguration
     public string TimeZoneId { get; set; } = "Asia/Karachi";
     public PictureRetrievalMethod PictureRetrievalMethod { get; set; } = PictureRetrievalMethod.Automatic;
     public int SdkPort { get; set; } = 8000;
+    public string TrustedHttpsCertificateSha256 { get; set; } = "";
 }
 
 public enum PictureRetrievalMethod

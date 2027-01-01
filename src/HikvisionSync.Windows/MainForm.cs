@@ -68,6 +68,7 @@ public sealed class MainForm : Form
     private readonly TextBox _devicePassword = new() { UseSystemPasswordChar = true };
     private readonly ComboBox _pictureMethod = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly NumericUpDown _sdkPort = new() { Minimum = 1, Maximum = 65535, Value = 8000 };
+    private readonly TextBox _httpsCertificatePin = new() { ReadOnly = true };
     private readonly CheckBox _startupCheck = new();
     private readonly Label _status = new();
     private readonly Label _connectionIndicator = new();
@@ -180,7 +181,7 @@ public sealed class MainForm : Form
             Dock = DockStyle.Fill,
             ColumnCount = 2,
             Padding = new Padding(20),
-            RowCount = 13
+            RowCount = 12
         };
         panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35));
         panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 65));
@@ -193,20 +194,27 @@ public sealed class MainForm : Form
         _pictureMethod.SelectedIndex = 0;
         AddField(panel, "Event picture retrieval", _pictureMethod, 5);
         AddField(panel, "HCNetSDK port", _sdkPort, 6);
+        AddField(panel, "Trusted HTTPS certificate SHA-256", _httpsCertificatePin, 7);
+        var deviceActions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };
+        var trustCertificate = new Button { Text = "Read + Trust HTTPS Certificate", AutoSize = true };
+        trustCertificate.Click += async (_, _) => await TrustDeviceCertificateAsync();
+        deviceActions.Controls.Add(trustCertificate);
         var autoDetect = new Button { Text = "Auto-detect / Test", AutoSize = true };
         autoDetect.Click += async (_, _) => await TestDeviceAsync();
-        panel.Controls.Add(autoDetect, 0, 7);
         var save = new Button { Text = "Test and Save Device", AutoSize = true };
         save.Click += async (_, _) => await AddDeviceAsync();
-        panel.Controls.Add(save, 1, 7);
+        deviceActions.Controls.Add(autoDetect);
+        deviceActions.Controls.Add(save);
+        panel.Controls.Add(deviceActions, 0, 8);
+        panel.SetColumnSpan(deviceActions, 2);
         _deviceList.Dock = DockStyle.Fill;
         panel.Controls.Add(new Label
         {
             Text = "Saved devices",
             AutoSize = true,
             Anchor = AnchorStyles.Left
-        }, 0, 8);
-        panel.Controls.Add(_deviceList, 1, 8);
+        }, 0, 9);
+        panel.Controls.Add(_deviceList, 1, 9);
         _deviceList.SelectedIndexChanged += (_, _) =>
         {
             var index = _deviceList.SelectedIndex;
@@ -217,6 +225,7 @@ public sealed class MainForm : Form
             _deviceUser.Text = device.Username;
             _devicePassword.Text = device.Password;
             _deviceTimeZone.Text = device.TimeZoneId;
+            _httpsCertificatePin.Text = device.TrustedHttpsCertificateSha256;
             _pictureMethod.SelectedIndex = Math.Clamp((int)device.PictureRetrievalMethod, 0, 4);
             _sdkPort.Value = Math.Clamp(device.SdkPort, 1, 65535);
         };
@@ -224,10 +233,10 @@ public sealed class MainForm : Form
         {
             Text = "Enter IP or host, Hikvision username and password.",
             AutoSize = true
-        }, 1, 9);
+        }, 1, 10);
         var remove = new Button { Text = "Remove Selected Device", AutoSize = true };
         remove.Click += async (_, _) => await RemoveSelectedDeviceAsync();
-        panel.Controls.Add(remove, 1, 10);
+        panel.Controls.Add(remove, 1, 11);
         page.Controls.Add(panel);
         return page;
     }
@@ -478,6 +487,46 @@ public sealed class MainForm : Form
         }
     }
 
+    private async Task TrustDeviceCertificateAsync()
+    {
+        var host = _deviceHost.Text.Trim();
+        if (string.IsNullOrWhiteSpace(host))
+        {
+            SetStatus("Enter the Hikvision IP or hostname first.", StatusKind.Warning);
+            return;
+        }
+        try
+        {
+            SetStatus($"Reading the HTTPS certificate from {host} (no credentials are sent)...", StatusKind.Info);
+            var certificate = await HikvisionCertificateTrust.ReadHttpsCertificateAsync(host, CancellationToken.None);
+            var prompt = $"Device: {host}\r\nSubject: {certificate.Subject}\r\nIssuer: {certificate.Issuer}\r\nValid through (UTC): {certificate.NotAfterUtc:yyyy-MM-dd HH:mm:ss}\r\nSHA-256: {certificate.Sha256Fingerprint}\r\n\r\nTrust only this exact certificate for this saved device? Verify the fingerprint against the camera's certificate details before trusting it.";
+            if (MessageBox.Show(prompt, "Trust Hikvision HTTPS Certificate", MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            {
+                SetStatus("Certificate was read but not trusted.", StatusKind.Info);
+                return;
+            }
+
+            _httpsCertificatePin.Text = certificate.Sha256Fingerprint;
+            var existing = _configuration.Devices.FirstOrDefault(x => x.Host.Equals(host, StringComparison.OrdinalIgnoreCase));
+            if (existing is not null)
+            {
+                existing.TrustedHttpsCertificateSha256 = certificate.Sha256Fingerprint;
+                await SaveConfigurationAsync(false);
+                RebuildEngine();
+                SetStatus($"Pinned the verified HTTPS certificate for {host}. Retry the selected image now.", StatusKind.Success);
+            }
+            else
+            {
+                SetStatus("Certificate pin is ready. Click Test and Save Device to save this device and pin.", StatusKind.Success);
+            }
+        }
+        catch (Exception exception)
+        {
+            SetStatus($"Could not read the device HTTPS certificate: {ExceptionSummary.Describe(exception)}", StatusKind.Error);
+        }
+    }
+
     private async Task AddDeviceAsync()
     {
         var device = ReadDevice();
@@ -509,6 +558,7 @@ public sealed class MainForm : Form
                 existing.TimeZoneId = device.TimeZoneId;
                 existing.PictureRetrievalMethod = device.PictureRetrievalMethod;
                 existing.SdkPort = device.SdkPort;
+                existing.TrustedHttpsCertificateSha256 = device.TrustedHttpsCertificateSha256;
             }
 
             await SaveConfigurationAsync(false);
@@ -531,7 +581,8 @@ public sealed class MainForm : Form
         Password = _devicePassword.Text,
         TimeZoneId = _deviceTimeZone.Text.Trim(),
         PictureRetrievalMethod = (PictureRetrievalMethod)Math.Clamp(_pictureMethod.SelectedIndex, 0, 4),
-        SdkPort = (int)_sdkPort.Value
+        SdkPort = (int)_sdkPort.Value,
+        TrustedHttpsCertificateSha256 = _httpsCertificatePin.Text.Trim()
     };
 
     private async Task TestErpAsync()

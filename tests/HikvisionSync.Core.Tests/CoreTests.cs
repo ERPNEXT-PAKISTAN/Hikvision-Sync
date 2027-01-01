@@ -70,6 +70,21 @@ public sealed class CoreTests
     }
 
     [Fact]
+    public void Hikvision_certificate_pin_matches_only_the_exact_SHA256_certificate()
+    {
+        using var rsa = System.Security.Cryptography.RSA.Create(2048);
+        var request = new System.Security.Cryptography.X509Certificates.CertificateRequest(
+            "CN=172.169.15.121", rsa, System.Security.Cryptography.HashAlgorithmName.SHA256,
+            System.Security.Cryptography.RSASignaturePadding.Pkcs1);
+        using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(30));
+        var fingerprint = HikvisionCertificateTrust.ComputeSha256Fingerprint(certificate);
+        Assert.True(HikvisionCertificateTrust.FingerprintMatches(certificate, fingerprint));
+        Assert.True(HikvisionCertificateTrust.FingerprintMatches(certificate,
+            string.Join(':', Enumerable.Range(0, 32).Select(index => fingerprint.Substring(index * 2, 2)))));
+        Assert.False(HikvisionCertificateTrust.FingerprintMatches(certificate, new string('0', 64)));
+    }
+
+    [Fact]
     public async Task Hikvision_picture_download_uses_exact_same_device_event_url()
     {
         string? requested = null;

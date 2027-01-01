@@ -179,6 +179,10 @@ public sealed class HikvisionClient : IHikvisionClient
     {
         var handler = _handlerFactory?.Invoke(device) ?? new DigestAuthenticationHandler(device.Username, device.Password)
         { AllowAutoRedirect = false, UseCookies = true, CookieContainer = new CookieContainer() };
+        if (handler is HttpClientHandler clientHandler)
+            clientHandler.ServerCertificateCustomValidationCallback = (_, certificate, chain, errors) =>
+                HikvisionCertificateTrust.IsValidForDevicePin(certificate, chain, errors,
+                    device.TrustedHttpsCertificateSha256, DateTime.UtcNow);
         var client = new HttpClient(handler);
         client.Timeout = TimeSpan.FromSeconds(_timeoutSeconds);
         client.DefaultRequestHeaders.Authorization = null;
