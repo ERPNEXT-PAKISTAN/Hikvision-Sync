@@ -92,6 +92,12 @@ public sealed class MainForm : Form
     private readonly CheckBox _unknownEnabled = new() { Text = "Send blocked events for missing employees to Machine Unkown", AutoSize = true };
     private readonly Label _unknownStatus = new() { AutoSize = true };
     private bool _unknownRunning;
+    private readonly ComboBox _eventView = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 185 };
+    private readonly Label _pageLabel = new() { AutoSize = true };
+    private readonly Button _nextPage = new() { Text = "Older →", AutoSize = true };
+    private readonly Button _previousPage = new() { Text = "← Newer", AutoSize = true };
+    private int _eventPage;
+    private int _refreshId;
     private readonly DataGridView _blockedGrid = new();
     private readonly Label _processingStatus = new();
     private readonly DataGridView _processingGrid = new();
@@ -357,7 +363,25 @@ public sealed class MainForm : Form
         _errorGrid.AllowUserToAddRows = false;
         _errorGrid.AllowUserToResizeRows = false;
         _errorGrid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
-        panel.Controls.Add(_errorGrid, 0, 5);
+        panel.RowCount = 8;
+        for (var n=0;n<8;n++) panel.RowStyles.Add(n==6 ? new RowStyle(SizeType.Percent,100) : new RowStyle(SizeType.AutoSize));
+        var browse = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
+        _eventView.Items.AddRange(["All events","Today","Previous days","Missing images","Images awaiting upload",
+            "Verified images","Blocked","Queued / retrying"]);
+        _eventView.SelectedIndex = 0;
+        _eventView.SelectedIndexChanged += async (_,_) => { _eventPage=0; await RefreshQueueTablesAsync(); };
+        _nextPage.Click += async (_,_) => { _eventPage++; await RefreshQueueTablesAsync(); };
+        _previousPage.Click += async (_,_) => { if (_eventPage>0) _eventPage--; await RefreshQueueTablesAsync(); };
+        var history = new Button { Text = "Recover by date…", AutoSize = true };
+        history.Click += (_,_) => {
+            if (sections.Parent is TabPage statusPage && statusPage.Parent is TabControl tabs)
+                foreach (TabPage page in tabs.TabPages)
+                    if (page.Text=="Schedule") { tabs.SelectedTab=page; _syncFrom.Focus(); break; }
+        };
+        browse.Controls.AddRange([_eventView,_previousPage,_pageLabel,_nextPage,history]);
+        panel.Controls.Add(browse,0,5);
+        panel.Controls.Add(_errorGrid, 0, 6);
+        _errorGrid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.DisplayedCells;
 
         var previewPicture = new Button { Text = "Preview Event Image", AutoSize = true };
         previewPicture.Click += async (_, _) => await PreviewEventImageAsync();
@@ -374,7 +398,7 @@ public sealed class MainForm : Form
         quit.Click += (_, _) => ExitApplication();
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };
         actions.Controls.AddRange([previewPicture, testPicture, retrySelectedPicture, retry, retryPictures, _syncButton, quit]);
-        panel.Controls.Add(actions, 0, 6);
+        panel.Controls.Add(actions, 0, 7);
         overview.Controls.Add(panel);
         sections.TabPages.Add(overview);
 
@@ -409,12 +433,15 @@ public sealed class MainForm : Form
         };
         var blockedIntro = new Label
         {
-            Text = "Events that need attention are listed here separately. Fix the issue, then choose Retry Failed / Blocked Events from Overview.",
+            Text = "Latest 100 blocked events. For all pages select Overview → Blocked. Recover old images under Schedule.",
             AutoSize = true
         };
         blockedPanel.Controls.Add(blockedIntro, 0, 0);
         ConfigureStatusGrid(_blockedGrid);
         _blockedGrid.Columns.Add("employee", "Employee");
+        _blockedGrid.Columns.Add("person", "Machine name of person");
+        _blockedGrid.Columns.Add("serial", "Event serial");
+        _blockedGrid.Columns.Add("photo", "Event image");
         _blockedGrid.Columns.Add("timestamp", "Attendance time");
         _blockedGrid.Columns.Add("device", "Device");
         _blockedGrid.Columns.Add("unknown", "Machine Unkown");
@@ -670,7 +697,7 @@ public sealed class MainForm : Form
         }
     }
 
-    private async Task TransferUnknownAsync(bool probe)
+    private async Task TransferUnknownAsync(bool probe, long? selected = null)
     {
         if (_unknownRunning) return;
         _unknownRunning = true;
@@ -688,7 +715,7 @@ public sealed class MainForm : Form
             using var http = new HttpClient();
             var client = new ErpNextClient(http);
             var hik = new HikvisionClient(new HttpClientFactoryStub(), FindTimeZone(snapshot.ErpNext.TimeZoneId));
-            _unknownStatus.Text = await client.SendUnknownAsync(snapshot, _queue, hik, probe, timeout.Token);
+            _unknownStatus.Text = await client.SendUnknownAsync(snapshot, _queue, hik, probe, timeout.Token, selected);
         }
         catch (Exception ex)
         {
@@ -754,8 +781,21 @@ public sealed class MainForm : Form
             return;
         }
         var id = Convert.ToInt64(_errorGrid.CurrentRow.Cells["id"].Value);
+        var isBlocked = _errorGrid.CurrentRow.Cells["state"].Value?.ToString()=="blocked";
         var queued = await _queue.GetByIdAsync(id, CancellationToken.None);
         if (queued is null) { SetStatus("Selected queue event no longer exists.", StatusKind.Error); return; }
+        if (isBlocked && !queued.CheckinSent)
+        {
+            if (_unknownRunning || _syncRunning)
+            {
+                SetStatus("Wait for the current sync to finish.", StatusKind.Warning);
+                return;
+            }
+            await TransferUnknownAsync(false,id);
+            await RefreshQueueTablesAsync();
+            SetStatus(_unknownStatus.Text, StatusKind.Info);
+            return;
+        }
         if (!queued.CheckinSent || string.IsNullOrWhiteSpace(queued.ERPNextCheckinName))
         {
             SetStatus("This event has no confirmed ERPNext Employee Checkin. Sync the attendance first.", StatusKind.Warning);
@@ -966,10 +1006,11 @@ public sealed class MainForm : Form
                 StatusKind.Warning);
             return;
         }
+        var historyZone = FindTimeZone(_configuration.ErpNext.TimeZoneId);
         var from = new DateTimeOffset(_syncFrom.Value.Date,
-            TimeZoneInfo.Local.GetUtcOffset(_syncFrom.Value.Date));
+            historyZone.GetUtcOffset(_syncFrom.Value.Date));
         var to = new DateTimeOffset(_syncTo.Value.Date.AddDays(1).AddTicks(-1),
-            TimeZoneInfo.Local.GetUtcOffset(_syncTo.Value.Date));
+            historyZone.GetUtcOffset(_syncTo.Value.Date.AddDays(1).AddTicks(-1)));
 
         if (to <= from)
         {
@@ -1175,12 +1216,24 @@ public sealed class MainForm : Form
             var pending = await _queue.CountPendingAsync(CancellationToken.None);
             var blocked = await _queue.CountBlockedAsync(CancellationToken.None);
             _queueStatus.Text = $"SQLite queue: {pending} waiting/retrying, {blocked} blocked";
-            var records = await _queue.GetRecordStatusesAsync(100, CancellationToken.None);
+            var generation = ++_refreshId;
+            var zone = FindTimeZone(_configuration.ErpNext.TimeZoneId);
+            var today = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow,zone).Date;
+            var utc = TimeZoneInfo.ConvertTimeToUtc(today,zone);
+            var records = await _queue.BrowseAsync(101,_eventPage*100,_eventView.SelectedIndex,utc,CancellationToken.None);
+            var blockedRows = await _queue.BrowseAsync(100,0,6,utc,CancellationToken.None);
+            if (generation != _refreshId) return;
+            _nextPage.Enabled = records.Count>100;
+            _previousPage.Enabled = _eventPage>0;
+            _pageLabel.Text = $"Page {_eventPage+1} · {Math.Min(records.Count,100)} events";
+            string LocalTime(AttendanceRecordStatus r) => TimeZoneInfo.ConvertTime(DateTimeOffset.Parse(r.TimestampUtc),zone).ToString("yyyy-MM-dd HH:mm:ss");
             _errorGrid.Columns.Clear();
             var idColumn = new DataGridViewTextBoxColumn { Name = "id", HeaderText = "ID", Visible = false };
             _errorGrid.Columns.Add(idColumn);
             _errorGrid.Columns.Add("employee", "Employee");
-            _errorGrid.Columns.Add("timestamp", "Attendance time");
+            _errorGrid.Columns.Add("person", "Machine person");
+            _errorGrid.Columns.Add("serial", "Event serial");
+            _errorGrid.Columns.Add("timestamp", "ERPNext time");
             _errorGrid.Columns.Add("device", "Device");
             _errorGrid.Columns.Add("picture", "Image received");
             _errorGrid.Columns.Add("picture_status", "Picture status");
@@ -1192,32 +1245,36 @@ public sealed class MainForm : Form
             _errorGrid.Columns.Add("error", "Issue");
             _errorGrid.Rows.Clear();
             _blockedGrid.Rows.Clear();
-            foreach (var record in records.Where(record =>
-                         !record.QueueStatus.Equals("blocked", StringComparison.OrdinalIgnoreCase)))
+            foreach (var record in records.Take(100))
             {
+                var unknown = record.QueueStatus=="blocked" && record.UnknownTransfer.Length>0;
                 _errorGrid.Rows.Add(
                     record.Id,
                     record.EmployeeNumber,
-                    record.TimestampUtc,
+                    record.MachinePerson,
+                    record.Serial,
+                    LocalTime(record),
                     record.DeviceId,
                     record.PictureReceived ? "Yes" : "No",
                     record.PictureStatus,
                     record.CheckinSent ? "Sent" : "Not sent",
                     record.PictureReceived
-                        ? record.AttachmentSent ? "Sent" : "Pending / failed"
+                        ? (unknown ? record.UnknownImage : record.AttachmentSent) ? "Sent" : "Pending / failed"
                         : "Not applicable",
-                    record.AttachmentStatus,
-                    record.ERPNextCheckinName ?? "",
+                    unknown && record.UnknownImage ? "Verified" : record.AttachmentStatus,
+                    unknown ? record.UnknownTransfer : record.ERPNextCheckinName ?? "",
                     record.QueueStatus,
                     string.Join(" | ", new[] { record.Error, record.PictureError, record.AttachmentError }
                         .Where(x => !string.IsNullOrWhiteSpace(x))));
             }
-            foreach (var record in records.Where(record =>
-                         record.QueueStatus.Equals("blocked", StringComparison.OrdinalIgnoreCase)))
+            foreach (var record in blockedRows)
             {
                 _blockedGrid.Rows.Add(
                     record.EmployeeNumber,
-                    record.TimestampUtc,
+                    record.MachinePerson,
+                    record.Serial,
+                    record.UnknownImage ? "Verified" : record.PictureStatus,
+                    LocalTime(record),
                     record.DeviceId,
                     record.UnknownTransfer,
                     string.Join(" | ", new[] { record.Error, record.PictureError, record.AttachmentError }

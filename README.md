@@ -1,6 +1,12 @@
 # Hikvision Sync Manager
 
-Version **2.9.0** adds optional Machine Unkown transfer.
+Version **2.10.0** supports historical photo and Machine Unkown name recovery.
+
+- **New punches** — enable picture capture under Schedule and Apply. Track live progress in Status → Currently Processing.
+- **One old punch** — Status → Overview → Blocked or Missing images, select a row and click Retry Selected Image + Attach.
+- **Date range** — Recover by date → set both dates in ERPNext local time → Download old events and sync. This imports missing punches too. Keep sync running to finish queued uploads.
+- **Review** — use Older / Newer to browse all pages. Verified images includes private attachments to either Employee Checkin or Machine Unkown. Original photos must still exist on the device.
+- **Machine Unkown** — enable the optional transfer below. Write permission is needed to fill blank names and serials on existing documents. HR processing flags are preserved.
 
 Windows application for syncing Hikvision attendance records directly to ERPNext
 `Employee Checkin` records. Employees are identified automatically using ERPNext

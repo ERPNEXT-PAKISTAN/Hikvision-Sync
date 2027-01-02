@@ -113,6 +113,6 @@ public sealed record AttendanceRecordStatus(
     string PictureStatus = "Not Requested",
     string? PictureError = null,
     string AttachmentStatus = "Not Required",
-    string? AttachmentError = null, string UnknownTransfer = "");
+    string? AttachmentError = null, string UnknownTransfer = "", string MachinePerson = "", string Serial = "", bool UnknownImage = false);
 
 public sealed record AttachmentUploadResult(bool Success, string? Error);

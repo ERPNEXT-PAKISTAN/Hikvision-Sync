@@ -43,7 +43,7 @@ public sealed partial class AttendanceQueue : IAttendanceQueue
                 CREATE INDEX IF NOT EXISTS idx_attendance_queue_status ON attendance_queue(status, id);
                 """;
             await command.ExecuteNonQueryAsync(cancellationToken);
-            foreach (var column in new[] { "machine_person", "machine_direction", "unknown_site", "unknown_name" })
+            foreach (var column in new[] { "machine_person", "machine_direction", "unknown_site", "unknown_name", "unknown_refresh", "unknown_attempt" })
                 await EnsureColumnAsync(connection, "attendance_queue", column, "TEXT");
             await EnsureColumnAsync(connection, "attendance_queue", "unknown_image", "INTEGER DEFAULT 0");
             await EnsureColumnAsync(connection, "attendance_queue", "picture_url", "TEXT");
@@ -191,7 +191,11 @@ public sealed partial class AttendanceQueue : IAttendanceQueue
                 VALUES ($device, $employee, $timestamp, $key, $picture_url, $picture_data,
                  $mime, $filename, $serial, $device_timestamp, $person, $direction, 'pending', $now, $now)
                 ON CONFLICT(source_key) DO UPDATE SET
-                  machine_person=COALESCE(excluded.machine_person, attendance_queue.machine_person),
+                  unknown_refresh=CASE WHEN excluded.machine_person IS NOT NULL OR excluded.event_serial_number IS NOT NULL
+                    THEN CASE WHEN (COALESCE(attendance_queue.machine_person,'')='' AND COALESCE(excluded.machine_person,'')!='')
+                         OR (attendance_queue.event_serial_number IS NULL AND excluded.event_serial_number IS NOT NULL)
+                         THEN 'needed' ELSE attendance_queue.unknown_refresh END ELSE attendance_queue.unknown_refresh END,
+                  machine_person=COALESCE(NULLIF(excluded.machine_person,''), attendance_queue.machine_person),
                   machine_direction=COALESCE(excluded.machine_direction, attendance_queue.machine_direction),
                   picture_url=COALESCE(excluded.picture_url, attendance_queue.picture_url),
                   picture_data=COALESCE(attendance_queue.picture_data, excluded.picture_data),
@@ -448,12 +452,26 @@ public sealed partial class AttendanceQueue : IAttendanceQueue
 
     public async Task<IReadOnlyList<AttendanceRecordStatus>> GetRecordStatusesAsync(
         int maxCount,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) => await BrowseAsync(maxCount,0,0,DateTime.UtcNow,cancellationToken);
+
+    public async Task<IReadOnlyList<AttendanceRecordStatus>> BrowseAsync(int maxCount, int offset,
+        int view, DateTime todayUtc, CancellationToken cancellationToken)
     {
+        var condition = view switch
+        {
+            1 => "timestamp_utc >= $today",
+            2 => "timestamp_utc < $today",
+            3 => "picture_data IS NULL",
+            4 => "picture_data IS NOT NULL AND COALESCE(attachment_sent,0)=0 AND COALESCE(unknown_image,0)=0",
+            5 => "attachment_sent=1 OR unknown_image=1",
+            6 => "status='blocked'",
+            7 => "status IN ('pending','failed')",
+            _ => "1"
+        };
         await using var connection = new SqliteConnection(_connectionString);
         await connection.OpenAsync(cancellationToken);
         var command = connection.CreateCommand();
-        command.CommandText = """
+        command.CommandText = $"""
             SELECT id, employee_number, timestamp_utc, device_id, status,
                    CASE WHEN picture_data IS NOT NULL AND length(picture_data)>0 THEN 1 ELSE 0 END,
                    COALESCE(checkin_sent,0),
@@ -472,12 +490,15 @@ public sealed partial class AttendanceQueue : IAttendanceQueue
                    ,COALESCE(last_attachment_error,''),
                    CASE WHEN unknown_name IS NULL THEN ''
                         WHEN unknown_image=1 THEN unknown_name || ' (image verified)'
-                        ELSE unknown_name END
-            FROM attendance_queue
-            ORDER BY id DESC
-            LIMIT $limit
+                        ELSE unknown_name END, COALESCE(machine_person,''), CAST(COALESCE(event_serial_number,'') AS TEXT),
+                   COALESCE(unknown_image,0)
+            FROM attendance_queue WHERE {condition}
+            ORDER BY timestamp_utc DESC, id DESC
+            LIMIT $limit OFFSET $offset
             """;
         command.Parameters.AddWithValue("$limit", maxCount);
+        command.Parameters.AddWithValue("$offset", offset);
+        if (view is 1 or 2) command.Parameters.AddWithValue("$today", todayUtc.ToString("O"));
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var statuses = new List<AttendanceRecordStatus>();
         while (await reader.ReadAsync(cancellationToken))
@@ -496,7 +517,7 @@ public sealed partial class AttendanceQueue : IAttendanceQueue
                 reader.GetString(10),
                 reader.GetString(11),
                 reader.GetString(12),
-                reader.GetString(13), reader.GetString(14)));
+                reader.GetString(13), reader.GetString(14), reader.GetString(15), reader.GetString(16), reader.GetInt32(17)!=0));
         }
         return statuses;
     }
