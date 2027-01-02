@@ -1,6 +1,6 @@
 # Hikvision Sync Manager
 
-Version **2.8.8** advertises gzip and deflate support so Hikvision terminals can serve stored event photos over the configured HTTP connection.
+Version **2.9.0** adds optional Machine Unkown transfer.
 
 Windows application for syncing Hikvision attendance records directly to ERPNext
 `Employee Checkin` records. Employees are identified automatically using ERPNext
@@ -285,3 +285,21 @@ dotnet publish src/HikvisionSync.Windows/HikvisionSync.Windows.csproj \
 - Real Hikvision hardware, Windows DPAPI, interactive GUI and installer behavior require manual
   Windows verification.
 - The Windows acceptance checklist is available in [ACCEPTANCE.md](ACCEPTANCE.md).
+
+
+## Optional blocked event transfer
+
+On ERPNext, tick **Send blocked events for missing employees to Machine Unkown** and save.
+The switch defaults to off and is tied to the saved site URL. Under **Status → Blocked**,
+use **Test Machine Unkown** to check read access. The site needs the existing custom
+DocType spelled exactly as shown, with read and create permission and private File access
+for pictures. A missing or inaccessible DocType pauses this transfer only.
+
+Each sync or **Send Blocked Events (20)** processes up to 20 queued missing-employee
+events. Other errors stay local. A matching active employee skips transfer. Use the usual
+blocked-event retry after correcting the employee mapping. Transferred rows stay blocked
+locally and show the document name. Photos are attached privately when capture is on
+and the original image is available. The app leaves processed=0 for HR review.
+Explicit checkOut gives OUT, otherwise IN. Older queued rows may lack a person name
+or direction. Serial numbers are checked before insert, with biometric ID, date/time,
+direction and device serial as fallback. Enforce uniqueness on the server for concurrent clients.

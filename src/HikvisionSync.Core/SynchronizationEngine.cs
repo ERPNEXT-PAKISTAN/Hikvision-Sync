@@ -287,7 +287,7 @@ public sealed class SynchronizationEngine
             || text.Contains("permission");
     }
 
-    private static string? GetExplicitLogType(string? attendanceStatus) => attendanceStatus?.Trim() switch
+    internal static string? GetExplicitLogType(string? attendanceStatus) => attendanceStatus?.Trim() switch
     {
         "checkIn" => "IN",
         "checkOut" => "OUT",

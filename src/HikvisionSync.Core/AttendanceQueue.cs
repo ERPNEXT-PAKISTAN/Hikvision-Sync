@@ -2,7 +2,7 @@ using Microsoft.Data.Sqlite;
 
 namespace HikvisionSync.Core;
 
-public sealed class AttendanceQueue : IAttendanceQueue
+public sealed partial class AttendanceQueue : IAttendanceQueue
 {
     private readonly string _connectionString;
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -43,6 +43,9 @@ public sealed class AttendanceQueue : IAttendanceQueue
                 CREATE INDEX IF NOT EXISTS idx_attendance_queue_status ON attendance_queue(status, id);
                 """;
             await command.ExecuteNonQueryAsync(cancellationToken);
+            foreach (var column in new[] { "machine_person", "machine_direction", "unknown_site", "unknown_name" })
+                await EnsureColumnAsync(connection, "attendance_queue", column, "TEXT");
+            await EnsureColumnAsync(connection, "attendance_queue", "unknown_image", "INTEGER DEFAULT 0");
             await EnsureColumnAsync(connection, "attendance_queue", "picture_url", "TEXT");
             await EnsureColumnAsync(connection, "attendance_queue", "picture_data", "BLOB");
             await EnsureColumnAsync(connection, "attendance_queue", "checkin_sent", "INTEGER");
@@ -184,10 +187,12 @@ public sealed class AttendanceQueue : IAttendanceQueue
             command.CommandText = """
                 INSERT INTO attendance_queue
                 (device_id, employee_number, timestamp_utc, source_key, picture_url, picture_data,
-                 picture_mime_type, picture_filename, event_serial_number, device_timestamp, status, created_at, updated_at)
+                 picture_mime_type, picture_filename, event_serial_number, device_timestamp, machine_person, machine_direction, status, created_at, updated_at)
                 VALUES ($device, $employee, $timestamp, $key, $picture_url, $picture_data,
-                 $mime, $filename, $serial, $device_timestamp, 'pending', $now, $now)
+                 $mime, $filename, $serial, $device_timestamp, $person, $direction, 'pending', $now, $now)
                 ON CONFLICT(source_key) DO UPDATE SET
+                  machine_person=COALESCE(excluded.machine_person, attendance_queue.machine_person),
+                  machine_direction=COALESCE(excluded.machine_direction, attendance_queue.machine_direction),
                   picture_url=COALESCE(excluded.picture_url, attendance_queue.picture_url),
                   picture_data=COALESCE(attendance_queue.picture_data, excluded.picture_data),
                   picture_mime_type=COALESCE(attendance_queue.picture_mime_type, excluded.picture_mime_type),
@@ -205,6 +210,8 @@ public sealed class AttendanceQueue : IAttendanceQueue
             command.Parameters.AddWithValue("$device", attendance.DeviceId);
             command.Parameters.AddWithValue("$employee", attendance.EmployeeNumber);
             command.Parameters.AddWithValue("$timestamp", attendance.Timestamp.UtcDateTime.ToString("O"));
+            command.Parameters.AddWithValue("$person", (object?)attendance.EmployeeName ?? DBNull.Value);
+            command.Parameters.AddWithValue("$direction", (object?)attendance.AttendanceStatus ?? DBNull.Value);
             command.Parameters.AddWithValue("$key", attendance.SourceRecordKey);
             command.Parameters.AddWithValue("$picture_url",
                 attendance.PictureUrl is null ? DBNull.Value : attendance.PictureUrl);
@@ -462,7 +469,10 @@ public sealed class AttendanceQueue : IAttendanceQueue
                         WHEN COALESCE(attachment_sent,0)=1 THEN 'Verified'
                         WHEN last_attachment_error IS NOT NULL AND COALESCE(attachment_attempt_count,0)>=10 THEN 'Failed'
                         ELSE 'Pending' END
-                   ,COALESCE(last_attachment_error,'')
+                   ,COALESCE(last_attachment_error,''),
+                   CASE WHEN unknown_name IS NULL THEN ''
+                        WHEN unknown_image=1 THEN unknown_name || ' (image verified)'
+                        ELSE unknown_name END
             FROM attendance_queue
             ORDER BY id DESC
             LIMIT $limit
@@ -486,7 +496,7 @@ public sealed class AttendanceQueue : IAttendanceQueue
                 reader.GetString(10),
                 reader.GetString(11),
                 reader.GetString(12),
-                reader.GetString(13)));
+                reader.GetString(13), reader.GetString(14)));
         }
         return statuses;
     }

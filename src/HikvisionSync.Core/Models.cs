@@ -39,6 +39,7 @@ public enum PictureRetrievalMethod
 
 public sealed class ErpNextConfiguration
 {
+    public string MachineUnknownSite { get; set; } = "";
     public string BaseUrl { get; set; } = "";
     public string ApiKey { get; set; } = "";
     public string ApiSecret { get; set; } = "";
@@ -112,6 +113,6 @@ public sealed record AttendanceRecordStatus(
     string PictureStatus = "Not Requested",
     string? PictureError = null,
     string AttachmentStatus = "Not Required",
-    string? AttachmentError = null);
+    string? AttachmentError = null, string UnknownTransfer = "");
 
 public sealed record AttachmentUploadResult(bool Success, string? Error);

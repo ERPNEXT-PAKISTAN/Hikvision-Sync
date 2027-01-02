@@ -4,7 +4,7 @@ using System.Text.Json;
 
 namespace HikvisionSync.Core;
 
-public sealed class ErpNextClient : IErpNextClient
+public sealed partial class ErpNextClient : IErpNextClient
 {
     private readonly HttpClient _httpClient;
     private readonly int _timeoutSeconds;
@@ -30,11 +30,12 @@ public sealed class ErpNextClient : IErpNextClient
         string? uploadedFileUrl,
         string expectedFileName,
         int expectedFileSize,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, string doctype = "Employee Checkin")
     {
-        var filters = "[[\"attached_to_doctype\",\"=\",\"Employee Checkin\"]," +
-            "[\"attached_to_name\",\"=\",\"" +
-            Uri.EscapeDataString(checkinName) + "\"]]";
+        var filters = JsonSerializer.Serialize(new[] {
+            new[] { "attached_to_doctype", "=", doctype },
+            new[] { "attached_to_name", "=", checkinName }
+        });
         var url = "api/resource/File" +
             "?fields=[\"name\",\"file_name\",\"file_url\",\"is_private\",\"file_size\"]" +
             "&filters=" + Uri.EscapeDataString(filters) +
@@ -432,7 +433,7 @@ public sealed class ErpNextClient : IErpNextClient
         ErpNextConfiguration configuration,
         string? checkinName,
         AttendanceEvent attendance,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, string doctype = "Employee Checkin")
     {
         if (attendance.PictureData is not { Length: > 0 } imageBytes)
             return new AttachmentUploadResult(true, null);
@@ -442,7 +443,7 @@ public sealed class ErpNextClient : IErpNextClient
                 "ERPNext Employee Checkin name was not returned");
 
         using var multipart = new MultipartFormDataContent();
-        multipart.Add(new StringContent("Employee Checkin"), "doctype");
+        multipart.Add(new StringContent(doctype), "doctype");
         multipart.Add(new StringContent(checkinName), "docname");
         multipart.Add(new StringContent("1"), "is_private");
         multipart.Add(new StringContent("0"), "is_ignored");
@@ -453,7 +454,7 @@ public sealed class ErpNextClient : IErpNextClient
         var deviceTag = new string(attendance.DeviceId.Where(char.IsLetterOrDigit).Take(24).ToArray());
         var fileName = $"hikvision-{deviceTag}-{attendance.Timestamp:yyyyMMdd-HHmmss}-{hash}.{extension}";
         var existingAttachment = await VerifyAttachmentAsync(configuration, checkinName, null,
-            fileName, imageBytes.Length, cancellationToken);
+            fileName, imageBytes.Length, cancellationToken, doctype);
         if (existingAttachment.Success) return existingAttachment;
         if (existingAttachment.Error is not "ERPNext upload returned success but no attached File record was found")
             return existingAttachment;
@@ -485,7 +486,7 @@ public sealed class ErpNextClient : IErpNextClient
             fileUrl,
             fileName,
             imageBytes.Length,
-            cancellationToken);
+            cancellationToken, doctype);
     }
 
     private async Task<string> GetLogTypeAsync(

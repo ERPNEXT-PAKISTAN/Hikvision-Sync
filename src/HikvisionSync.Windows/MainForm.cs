@@ -89,6 +89,9 @@ public sealed class MainForm : Form
     private readonly Label _queueStatus = new();
     private readonly Label _lastSyncStatus = new();
     private readonly DataGridView _errorGrid = new();
+    private readonly CheckBox _unknownEnabled = new() { Text = "Send blocked events for missing employees to Machine Unkown", AutoSize = true };
+    private readonly Label _unknownStatus = new() { AutoSize = true };
+    private bool _unknownRunning;
     private readonly DataGridView _blockedGrid = new();
     private readonly Label _processingStatus = new();
     private readonly DataGridView _processingGrid = new();
@@ -268,7 +271,9 @@ public sealed class MainForm : Form
         panel.Controls.Add(geoTest, 1, 8);
         var save = new Button { Text = "Save configuration", AutoSize = true };
         save.Click += async (_, _) => await SaveConfigurationAsync();
-        panel.Controls.Add(save, 1, 9);
+        panel.Controls.Add(_unknownEnabled, 1, 9);
+        _erpUrl.TextChanged += (_, _) => _unknownEnabled.Checked = false;
+        panel.Controls.Add(save, 1, 10);
         page.Controls.Add(panel);
         return page;
     }
@@ -412,11 +417,18 @@ public sealed class MainForm : Form
         _blockedGrid.Columns.Add("employee", "Employee");
         _blockedGrid.Columns.Add("timestamp", "Attendance time");
         _blockedGrid.Columns.Add("device", "Device");
+        _blockedGrid.Columns.Add("unknown", "Machine Unkown");
         _blockedGrid.Columns.Add("issue", "Why it is blocked");
         blockedPanel.Controls.Add(_blockedGrid, 0, 1);
         var retryBlocked = new Button { Text = "Retry Failed / Blocked Events", AutoSize = true };
         retryBlocked.Click += async (_, _) => await RetryFailedAsync();
-        blockedPanel.Controls.Add(retryBlocked, 0, 2);
+        var blockedActions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
+        var probe = new Button { Text = "Test Machine Unkown", AutoSize = true };
+        var transfer = new Button { Text = "Send Blocked Events (20)", AutoSize = true };
+        probe.Click += async (_, _) => await TransferUnknownAsync(true);
+        transfer.Click += async (_, _) => { await TransferUnknownAsync(false); await RefreshQueueTablesAsync(); };
+        blockedActions.Controls.AddRange([retryBlocked, probe, transfer, _unknownStatus]);
+        blockedPanel.Controls.Add(blockedActions, 0, 2);
         blockedPage.Controls.Add(blockedPanel);
         sections.TabPages.Add(blockedPage);
 
@@ -644,6 +656,8 @@ public sealed class MainForm : Form
             _configuration.SyncIntervalMinutes = (int)_interval.Value;
             _configuration.UseFirstInLastOut = _useFirstInLastOut.Checked;
             _configuration.CaptureEventPictures = _captureEventPictures.Checked;
+            _configuration.ErpNext.MachineUnknownSite = _unknownEnabled.Checked
+                ? _erpUrl.Text.Trim().TrimEnd('/') : "";
             await _configurationStore.SaveAsync(_configuration, CancellationToken.None);
             RefreshDeviceList();
             RebuildEngine();
@@ -654,6 +668,33 @@ public sealed class MainForm : Form
         {
             SetStatus($"Configuration could not be saved: {exception.Message}", StatusKind.Error);
         }
+    }
+
+    private async Task TransferUnknownAsync(bool probe)
+    {
+        if (_unknownRunning) return;
+        _unknownRunning = true;
+        try
+        {
+            var snapshot = System.Text.Json.JsonSerializer.Deserialize<AppConfiguration>(
+                System.Text.Json.JsonSerializer.Serialize(_configuration))!;
+            if (snapshot.ErpNext.BaseUrl != _erpUrl.Text.Trim() || (!probe && !_unknownEnabled.Checked))
+            {
+                _unknownStatus.Text = "Check ERPNext settings and save configuration first.";
+                return;
+            }
+            _unknownStatus.Text = "Checking Machine Unkown...";
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            using var http = new HttpClient();
+            var client = new ErpNextClient(http);
+            var hik = new HikvisionClient(new HttpClientFactoryStub(), FindTimeZone(snapshot.ErpNext.TimeZoneId));
+            _unknownStatus.Text = await client.SendUnknownAsync(snapshot, _queue, hik, probe, timeout.Token);
+        }
+        catch (Exception ex)
+        {
+            _unknownStatus.Text = "Machine Unkown transfer paused. Events retained locally. " + ex.Message;
+        }
+        finally { _unknownRunning = false; }
     }
 
     private async Task SyncNowAsync()
@@ -674,6 +715,7 @@ public sealed class MainForm : Form
                       $"submitted {result.Submitted}, ERPNext failed {result.Failed}, " +
                       $"picture retries failed {result.PictureFailures}.", kind);
             await RefreshStatusAsync(result);
+            if (_unknownEnabled.Checked) await TransferUnknownAsync(false);
         }
         catch (Exception exception)
         {
@@ -951,6 +993,7 @@ public sealed class MainForm : Form
                 to,
                 progress);
             await RefreshStatusAsync(result);
+            if (_unknownEnabled.Checked) await TransferUnknownAsync(false);
             SetStatus($"BACKFILL COMPLETE - {_syncFrom.Value:d} to {_syncTo.Value:d}: " +
                       $"{result.Retrieved} received, {result.Queued} queued, " +
                       $"{result.Submitted} sent to ERPNext, {result.Failed} failed.",
@@ -993,6 +1036,8 @@ public sealed class MainForm : Form
         _configuration.ApiTimeoutSeconds = loaded.ApiTimeoutSeconds;
         _configuration.TimeZoneId = loaded.TimeZoneId;
         _erpUrl.Text = _configuration.ErpNext.BaseUrl;
+        _unknownEnabled.Checked = _erpUrl.Text.Length > 0 &&
+            _configuration.ErpNext.MachineUnknownSite == _erpUrl.Text.TrimEnd('/');
         _apiKey.Text = _configuration.ErpNext.ApiKey;
         _apiSecret.Text = _configuration.ErpNext.ApiSecret;
         _latitude.Text = _configuration.ErpNext.Latitude?.ToString(
@@ -1174,6 +1219,7 @@ public sealed class MainForm : Form
                     record.EmployeeNumber,
                     record.TimestampUtc,
                     record.DeviceId,
+                    record.UnknownTransfer,
                     string.Join(" | ", new[] { record.Error, record.PictureError, record.AttachmentError }
                         .Where(x => !string.IsNullOrWhiteSpace(x))));
             }
