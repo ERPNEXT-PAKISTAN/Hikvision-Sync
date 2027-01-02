@@ -1,6 +1,6 @@
 # Hikvision Sync Manager
 
-Development version: **2.8.7** (retry temporary Hikvision picture-service errors such as HTTP 503).
+Version **2.8.8** advertises gzip and deflate support so Hikvision terminals can serve stored event photos over the configured HTTP connection.
 
 Windows application for syncing Hikvision attendance records directly to ERPNext
 `Employee Checkin` records. Employees are identified automatically using ERPNext

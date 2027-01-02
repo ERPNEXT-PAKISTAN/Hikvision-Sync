@@ -226,6 +226,9 @@ public sealed class HikvisionClient : IHikvisionClient
                 _certificateRejections[device.Id] = reason;
                 return false;
             };
+        // Some terminals return 404 for stored JPEGs unless Accept-Encoding is advertised.
+        if (handler is HttpClientHandler transport)
+            transport.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
         var client = new HttpClient(handler);
         client.Timeout = TimeSpan.FromSeconds(_timeoutSeconds);
         client.DefaultRequestHeaders.Authorization = null;
